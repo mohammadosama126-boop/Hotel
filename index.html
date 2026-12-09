@@ -153,10 +153,11 @@ async function render() {
     <button class="tab ${S.tab === "grid" ? "on" : ""}" onclick="setTab('grid')">Rooming grid</button>
     <button class="tab ${S.tab === "today" ? "on" : ""}" onclick="setTab('today')">Today</button>
     ${isMgr() ? `<button class="tab ${S.tab === "reports" ? "on" : ""}" onclick="setTab('reports')">Reports</button>` : ""}
+    ${isMgr() ? `<button class="tab ${S.tab === "expenses" ? "on" : ""}" onclick="setTab('expenses')">Expenses</button>` : ""}
     ${S.me.role === "admin" ? `<button class="tab ${S.tab === "admin" ? "on" : ""}" onclick="setTab('admin')">Admin</button>` : ""}
     <span class="sp"></span><span class="muted">${esc(S.me.full_name)} (${S.me.role})</span>
     <button onclick="myPw()">My password</button><button onclick="logout()">Sign out</button></header><main id="main"></main>`;
-  S.tab === "grid" ? await renderGrid() : S.tab === "today" ? await renderToday() : S.tab === "reports" ? await renderReports() : await renderAdmin();
+  S.tab === "grid" ? await renderGrid() : S.tab === "today" ? await renderToday() : S.tab === "reports" ? await renderReports() : S.tab === "expenses" ? await renderExpenses() : await renderAdmin();
 }
 window.setTab = (t) => { S.tab = t; render(); };
 window.logout = logout;
@@ -291,9 +292,9 @@ async function openBill(resId, showCur) {
       <span class="muted">${(p.created_at || "").slice(0, 10)}</span><span style="flex:1">${p.method}${p.is_deposit ? " (deposit)" : ""}${p.note ? " - " + esc(p.note) : ""}</span>
       <span>${money(Number(p.amount), p.currency)}</span>${!p.voided && isMgr() ? `<button onclick="voidItem('payments',${p.id},${resId})">Void</button>` : ""}</div>`).join("") || '<div class="r muted">No payments</div>'}
       <div class="r"><b style="flex:1">Total paid</b><b>${money(paid, cur)}</b></div></div>
-    <div class="list"><div class="r"><b style="flex:1;font-size:16px">Balance due</b><b style="font-size:16px">${money(bal, cur)}</b></div></div>
+    <div class="list"><div class="r"><b style="flex:1;font-size:16px">${bal < -0.5 ? "Credit owed to guest" : "Balance due"}</b><b style="font-size:16px">${money(bal < -0.5 ? -bal : bal, cur)}</b>${bal < -0.5 && isMgr() ? `<button class="hot" id="refund">Refund now</button>` : ""}</div></div>
     <details><summary><b>Add charge</b></summary><div class="form">
-      <label>Type<select id="c_kind"><option value="extra">Extra (laundry, tour, transport...)</option><option value="application_fee">Application fee</option><option value="cancellation_fee">Cancellation fee</option><option value="no_show_fee">No-show fee</option>${isMgr() ? '<option value="discount">Discount (manager)</option>' : ""}</select></label>
+      <label>Type<select id="c_kind"><option value="extra">Extra (laundry, tour, transport...)</option><option value="application_fee">Application fee</option><option value="cancellation_fee">Cancellation fee</option><option value="no_show_fee">No-show fee</option>${isMgr() ? '<option value="discount">Discount (manager)</option><option value="early_departure_fee">Early-departure fee (manager)</option>' : ""}</select></label>
       <label>Description<input id="c_desc"></label>
       <label>Amount<input id="c_amt" type="number" step="0.01"></label>
       <label>Currency<select id="c_cur">${["EGP", "USD", "EUR"].map((c) => `<option ${c === res.currency ? "selected" : ""}>${c}</option>`).join("")}</select></label>
@@ -313,6 +314,7 @@ async function openBill(resId, showCur) {
   $("#b_cur").onchange = () => openBill(resId, $("#b_cur").value);
   if (res.bill_locked) {
     dlg.querySelectorAll("details").forEach((d) => d.remove());
+    if ($("#refund")) $("#refund").remove();
     dlg.querySelectorAll("button[onclick^='voidItem']").forEach((b) => b.remove());
     $("#co").outerHTML = `<span class="muted">Checked out ${res.checked_out_at ? new Date(res.checked_out_at).toLocaleString() : ""}. Bill locked.</span>` + (isMgr() ? '<button id="reopen">Reopen bill (manager)</button>' : "");
     $("#inv").onclick = () => printInvoice(res, g, lines, pays || [], cur, total, paid, bal);
@@ -344,18 +346,31 @@ async function openBill(resId, showCur) {
     openBill(resId, cur);
   };
   $("#inv").onclick = () => printInvoice(res, g, lines, pays || [], cur, total, paid, bal);
+  if ($("#refund")) $("#refund").onclick = async () => {
+    const m = (prompt("Refund by (cash, visa, bank_transfer or wallet)?", "cash") || "").trim(); if (!m) return;
+    if (!["cash", "visa", "bank_transfer", "wallet"].includes(m)) return e2("Method must be cash, visa, bank_transfer or wallet.");
+    if (!S.R[cur]) return e2("Set the exchange rate in the Admin tab first.");
+    const { error } = await sb.from("payments").insert({ reservation_id: resId, method: m, amount: Math.round(bal * 100) / 100, currency: cur, rate_to_egp: S.R[cur], note: "Refund to guest", created_by: S.me.id });
+    error ? e2(error.message) : openBill(resId, cur);
+  };
   $("#co").onclick = async () => {
     const today = iso(new Date());
     const early = stays.some((st) => st.check_in < today && st.check_out > today);
     if (early) {
       const last = stays.reduce((m, st) => (st.check_out > m ? st.check_out : m), "");
       if (!isMgr()) return e2("Early departure: this guest is booked until " + last + ". A manager must check them out.");
-      if (confirm(`Early departure: booked until ${last}.\n\nOK = remove the unused nights (stay ends today, nights are freed and not charged).\nCancel = keep the full booking and charges.`)) {
+      const unusedValue = stays.filter((x) => x.check_in < today && x.check_out > today).reduce((a, st) => a + dayDiff(today, st.check_out) * Number(st.rate_per_night), 0);
+      if (confirm(`Early departure: booked until ${last}.\n\nOK = remove the unused nights (stay ends today, nights are freed). You will then choose how much to keep as an early-departure fee.\nCancel = keep the full booking and charges.`)) {
         for (const st of stays.filter((x) => x.check_in < today && x.check_out > today)) {
           const r = await sb.from("stays").update({ check_out: today }).eq("id", st.id);
           if (r.error) return e2(r.error.message);
         }
-        alert("Stay shortened to today. Check the new balance (a refund may be due), settle it, then press Check out again.");
+        const keep = prompt(`The unused nights were worth ${unusedValue} ${res.currency}.\nHow much will you KEEP as an early-departure fee? (0 = keep nothing, refund it all)`, String(unusedValue));
+        if (keep !== null && +keep > 0) {
+          const r = await sb.from("charges").insert({ reservation_id: resId, kind: "early_departure_fee", description: `Early departure fee (left ${dayDiff(today, last)} night(s) early)`, amount: +keep, currency: res.currency, created_by: S.me.id });
+          if (r.error) return e2(r.error.message);
+        }
+        alert("Stay shortened to today. If the guest paid more than the new total, press Refund now, then press Check out again.");
         return openBill(resId, cur);
       }
       if (!confirm("Check out now and keep the full booking charges?")) return;
@@ -566,60 +581,202 @@ function tbl(key, head, rows, foot) {
     ${rows.map((r) => `<tr>${r.map((c) => `<td style="padding:6px 10px;border-top:1px solid var(--line)">${esc(c)}</td>`).join("")}</tr>`).join("") || `<tr><td class="muted" style="padding:10px">No data</td></tr>`}
     ${foot ? `<tr>${foot.map((c) => `<td style="padding:6px 10px;border-top:2px solid var(--line)"><b>${esc(c)}</b></td>`).join("")}</tr>` : ""}</table></div></div>`;
 }
-async function all(table) {
+async function all(table, quiet) {
   let out = [], from = 0;
-  for (;;) { const { data, error } = await sb.from(table).select("*").range(from, from + 999); if (error) { alert(error.message); break; } out = out.concat(data); if (data.length < 1000) break; from += 1000; }
+  for (;;) { const { data, error } = await sb.from(table).select("*").range(from, from + 999); if (error) { if (!quiet) alert(error.message); break; } out = out.concat(data); if (data.length < 1000) break; from += 1000; }
   return out;
 }
-S.rep = { from: iso(new Date(new Date().getFullYear(), new Date().getMonth(), 1)), to: iso(new Date()) };
+S.rep = { from: iso(new Date(new Date().getFullYear(), new Date().getMonth(), 1)), to: iso(new Date()), view: "overview", day: iso(new Date()), month: iso(new Date()).slice(0, 7) };
+window.repView = (v) => { S.rep.view = v; renderReports(); };
 window.runReports = () => { S.rep.from = $("#r_from").value; S.rep.to = $("#r_to").value; renderReports(); };
+window.runDay = () => { S.rep.day = $("#r_day").value || S.rep.day; renderReports(); };
+window.runMonth = () => { S.rep.month = $("#r_month").value || S.rep.month; renderReports(); };
+const ldate = (ts) => iso(new Date(ts));
+const monthEnd = (m) => { const [y, mo] = m.split("-").map(Number); return iso(new Date(y, mo, 0)); };
+const pct = (a, b) => (b ? ((a / b) * 100).toFixed(1) + "%" : "-");
+
+// The finance model: everything for [from, to] in EGP.
+function finModel(D, from, to) {
+  const toX = addDays(to, 1);
+  const rm = Object.fromEntries(D.resv.map((r) => [r.id, r]));
+  const rooms = Object.fromEntries((S.allRooms || []).map((r) => [r.id, r]));
+  const cats = Object.fromEntries(D.cats.map((c) => [c.id, c]));
+  const src = (id) => (S.allSources.find((x) => x.id === id) || {});
+  const egp = (a, c) => conv(Number(a), c, "EGP");
+  const dayMap = {}; const day = (d) => (dayMap[d] = dayMap[d] || { nights: 0, room: 0, other: 0, cashIn: 0, refund: 0, exp: 0 });
+  const M = { from, to, dayMap, roomBySrc: {}, nightsBySrc: {}, otherBySrc: {}, kinds: {}, nightsByRoom: {}, byType: {}, pm: {}, expByCat: {}, expKind: {}, byStaff: {}, resSet: new Set(), nights: 0, roomRev: 0, cosOut: 0, discounts: 0 };
+  for (const st of D.stays) {
+    const r = rm[st.reservation_id]; if (!r || ["cancelled", "no_show"].includes(r.status)) continue;
+    const a = st.check_in > from ? st.check_in : from, b = st.check_out < toX ? st.check_out : toX;
+    if (a >= b) continue;
+    const per = egp(st.rate_per_night, r.currency), sname = src(r.source_id).name || "(none)";
+    const rt = rooms[st.room_id] ? (rooms[st.room_id].notes || "(no description)") : "?";
+    for (let d = a; d < b; d = addDays(d, 1)) {
+      const x = day(d); x.nights++; x.room += per;
+      M.nights++; M.roomRev += per;
+      M.roomBySrc[sname] = (M.roomBySrc[sname] || 0) + per; M.nightsBySrc[sname] = (M.nightsBySrc[sname] || 0) + 1;
+      M.nightsByRoom[st.room_id] = (M.nightsByRoom[st.room_id] || 0) + 1;
+      const t = (M.byType[rt] = M.byType[rt] || { n: 0, rev: 0 }); t.n++; t.rev += per;
+    }
+    M.resSet.add(st.reservation_id);
+  }
+  for (const c of D.charges) {
+    if (c.voided || c.charge_date < from || c.charge_date > to) continue;
+    const r = rm[c.reservation_id]; const sname = r ? src(r.source_id).name || "(none)" : "(none)";
+    const v = egp(c.amount, c.currency); day(c.charge_date).other += v;
+    M.kinds[c.kind] = (M.kinds[c.kind] || 0) + v;
+    if (c.kind === "discount") M.discounts += v;
+    if (c.kind !== "visa_surcharge") M.otherBySrc[sname] = (M.otherBySrc[sname] || 0) + v;
+    if (c.outsourced_cost) M.cosOut += egp(c.outsourced_cost, c.currency);
+  }
+  M.otherRev = Object.values(M.kinds).reduce((a, b) => a + b, 0);
+  M.grossRev = M.roomRev + M.otherRev;
+  M.commission = 0; M.commBySrc = {};
+  for (const s of S.allSources) { const base = (M.roomBySrc[s.name] || 0) + (M.otherBySrc[s.name] || 0); const cm = (base * Number(s.commission_pct || 0)) / 100; if (cm) { M.commBySrc[s.name] = cm; M.commission += cm; } }
+  M.netRev = M.grossRev - M.commission;
+  for (const p of D.pays) {
+    if (p.voided) continue; const d = ldate(p.created_at); if (d < from || d > to) continue;
+    const v = Number(p.amount) * Number(p.rate_to_egp); const k = p.method + " " + p.currency;
+    const x = (M.pm[k] = M.pm[k] || { amt: 0, egp: 0 }); x.amt += Number(p.amount); x.egp += v;
+    if (v >= 0) day(d).cashIn += v; else day(d).refund += -v;
+    const who = (S.staff.find((s) => s.id === p.created_by) || {}).full_name || "?"; M.byStaff[who] = (M.byStaff[who] || 0) + v;
+  }
+  M.cashIn = Object.values(dayMap).reduce((a, x) => a + x.cashIn, 0); M.refunds = Object.values(dayMap).reduce((a, x) => a + x.refund, 0);
+  M.expAll = 0; M.expList = [];
+  for (const e of D.exps) {
+    if (e.voided || e.expense_date < from || e.expense_date > to) continue;
+    const c = cats[e.category_id] || { name: "?", kind: "operating" }; const v = Number(e.amount) * Number(e.rate_to_egp);
+    day(e.expense_date).exp += v; M.expAll += v; M.expByCat[c.name] = (M.expByCat[c.name] || 0) + v; M.expKind[c.kind] = (M.expKind[c.kind] || 0) + v;
+  }
+  M.cosExp = M.expKind.cost_of_sales || 0; M.capex = M.expKind.capex || 0;
+  M.opex = M.expAll - M.cosExp - M.capex;
+  M.cos = M.cosOut + M.cosExp; M.grossProfit = M.netRev - M.cos; M.opProfit = M.grossProfit - M.opex;
+  M.netCash = M.cashIn - M.refunds - M.expAll;
+  M.dayCount = dayDiff(from, toX); M.cap = S.rooms.length * M.dayCount;
+  return M;
+}
+
+// What each open booking has paid vs what has been earned so far (as of today).
+function fundsPosition(D) {
+  const today = iso(new Date()), rows = []; const egp = (a, c) => conv(Number(a), c, "EGP");
+  const by = {}; const add = (id, k, v) => { by[id] = by[id] || { earned: 0, paid: 0 }; by[id][k] += v; };
+  const rm = Object.fromEntries(D.resv.map((r) => [r.id, r]));
+  for (const st of D.stays) {
+    const r = rm[st.reservation_id]; if (!r || ["cancelled", "no_show"].includes(r.status)) continue;
+    const n = r.status === "departed" ? st.nights : Math.max(0, Math.min(st.nights, dayDiff(st.check_in, today) + 1));
+    add(r.id, "earned", egp(n * st.rate_per_night, r.currency));
+  }
+  for (const c of D.charges) { if (c.voided) continue; const r = rm[c.reservation_id]; if (r && !["cancelled", "no_show"].includes(r.status)) add(r.id, "earned", egp(c.amount, c.currency)); }
+  for (const p of D.pays) { if (p.voided) continue; const r = rm[p.reservation_id]; if (r) add(r.id, "paid", Number(p.amount) * Number(p.rate_to_egp)); }
+  let held = 0, owed = 0, refundDue = 0, unpaidDeparted = 0;
+  for (const [id, v] of Object.entries(by)) {
+    const r = rm[id], diff = v.paid - v.earned; if (Math.abs(diff) < 1) continue;
+    if (r.status === "departed") { diff > 0 ? (refundDue += diff) : (unpaidDeparted += -diff); }
+    else { diff > 0 ? (held += diff) : (owed += -diff); }
+    rows.push({ id: +id, status: r.status, group: r.group_name, pg: r.primary_guest_id, source: (S.allSources.find((x) => x.id === r.source_id) || {}).name || "", earned: v.earned, paid: v.paid, diff });
+  }
+  return { rows, held, owed, refundDue, unpaidDeparted };
+}
+
 async function renderReports() {
   if (!isMgr()) return;
   $("#main").innerHTML = '<p class="muted">Loading...</p>';
-  const { from, to } = S.rep; const toX = addDays(to, 1);
-  const [stays, resv, charges, pays] = await Promise.all([all("stays"), all("reservations"), all("charges"), all("payments")]);
-  const rm = Object.fromEntries(resv.map((r) => [r.id, r]));
-  const srcName = (id) => (S.allSources.find((x) => x.id === id) || {}).name || "(none)";
-  const egp = (a, c) => conv(Number(a), c, "EGP");
-
-  // room nights in range
-  const roomRev = {}, occ = {}; let nightsTotal = 0;
-  for (const st of stays) {
-    const r = rm[st.reservation_id]; if (!r || ["cancelled", "no_show"].includes(r.status)) continue;
-    const a = st.check_in > from ? st.check_in : from, b = st.check_out < toX ? st.check_out : toX;
-    const n = Math.max(0, dayDiff(a, b)); if (!n) continue;
-    const key = srcName(r.source_id);
-    roomRev[key] = (roomRev[key] || 0) + egp(n * st.rate_per_night, r.currency);
-    occ[st.room_id] = (occ[st.room_id] || 0) + n; nightsTotal += n;
+  const [stays, resv, charges, pays, exps, cats] = await Promise.all([all("stays"), all("reservations"), all("charges"), all("payments"), all("expenses", true), all("expense_categories", true)]);
+  const D = { stays, resv, charges, pays, exps, cats };
+  const v = S.rep.view; const tabs = [["overview", "Profit and loss"], ["day", "Daily close"], ["month", "Monthly close"], ["kpi", "Performance and sources"], ["funds", "Guest funds and refunds"], ["audit", "Audit log"]];
+  const nav = `<div class="bar">${tabs.map(([k, n]) => `<button class="tab ${v === k ? "on" : ""}" onclick="repView('${k}')">${n}</button>`).join("")}</div>`;
+  const rangeBar = `<div class="bar"><span>From</span><input type="date" id="r_from" value="${S.rep.from}"><span>to</span><input type="date" id="r_to" value="${S.rep.to}"><button class="hot" onclick="runReports()">Run</button></div>`;
+  const note = '<p class="muted">All amounts in EGP. Room revenue is earned night by night (a night counts on the day it is slept). Other charges count on their charge date. Payments count on the day the money was taken, at the rate used then. Cancelled and no-show room nights are not revenue.</p>';
+  let body = "";
+  if (v === "overview") {
+    const M = finModel(D, S.rep.from, S.rep.to); const g = M.grossRev;
+    const kindRows = Object.entries(M.kinds).map(([k, x]) => [k.replace(/_/g, " "), fx(x), pct(x, g)]);
+    body = rangeBar + note + `<div class="bar" style="gap:18px;flex-wrap:wrap"><span><b>${fx(M.opProfit)}</b><br><span class="muted">operating profit</span></span><span><b>${pct(M.opProfit, M.netRev)}</b><br><span class="muted">margin on net revenue</span></span><span><b>${fx(M.netCash)}</b><br><span class="muted">net cash movement</span></span><span><b>${pct(M.nights, M.cap)}</b><br><span class="muted">occupancy</span></span></div>` +
+      tbl("profit_and_loss", ["Line", "EGP", "% of gross revenue"], [
+        ["Room revenue (nights stayed)", fx(M.roomRev), pct(M.roomRev, g)], ...kindRows,
+        ["Gross revenue", fx(g), "100%"], ["Less: source commissions", fx(-M.commission), pct(M.commission, g)], ["Net revenue", fx(M.netRev), pct(M.netRev, g)],
+        ["Less: cost of sales (outsourced tours, food, laundry...)", fx(-M.cos), pct(M.cos, g)], ["Gross profit", fx(M.grossProfit), pct(M.grossProfit, g)],
+        ...Object.entries(M.expByCat).filter(([n]) => !(D.cats.find((c) => c.name === n && ["cost_of_sales", "capex"].includes(c.kind)))).map(([n, x]) => ["  " + n, fx(-x), pct(x, g)]),
+        ["Less: operating expenses", fx(-M.opex), pct(M.opex, g)]], ["Operating profit", fx(M.opProfit), pct(M.opProfit, g)]) +
+      tbl("cash_view", ["Cash line", "EGP"], [["Payments received", fx(M.cashIn)], ["Refunds paid out", fx(-M.refunds)], ["Expenses paid", fx(-M.expAll)], ["of which equipment and furniture (not in profit)", fx(-M.capex)]], ["Net cash movement", fx(M.netCash)]) +
+      tbl("earned_vs_cash", ["", "EGP"], [["Revenue earned (gross)", fx(g)], ["Cash received (net of refunds)", fx(M.cashIn - M.refunds)]], ["Difference (deposits taken ahead, or balances still owed)", fx(M.cashIn - M.refunds - g)]) +
+      tbl("expenses_by_category", ["Category", "EGP"], Object.entries(M.expByCat).map(([k, x]) => [k, fx(x)]), ["All expenses", fx(M.expAll)]) +
+      tbl("payments_by_method", ["Method and currency", "Amount", "EGP equivalent"], Object.entries(M.pm).map(([k, x]) => [k, fx(x.amt), fx(x.egp)]));
+  } else if (v === "day") {
+    const d = S.rep.day, M = finModel(D, d, d), x = M.dayMap[d] || { nights: 0, room: 0, other: 0, cashIn: 0, refund: 0, exp: 0 };
+    const arr = stays.filter((s) => s.check_in === d).length, dep = stays.filter((s) => s.check_out === d).length;
+    const disc = charges.filter((c) => !c.voided && c.kind === "discount" && c.charge_date === d);
+    body = `<div class="bar"><span>Day</span><input type="date" id="r_day" value="${d}"><button class="hot" onclick="runDay()">Show</button></div>` + note +
+      tbl("daily_close_" + d, ["Item", "Value"], [["Rooms occupied tonight", `${x.nights} of ${S.rooms.length} (${pct(x.nights, S.rooms.length)})`], ["Arrivals", arr], ["Departures", dep], ["Room revenue earned", fx(x.room)], ["Other charges", fx(x.other)], ["Cash and card taken", fx(x.cashIn)], ["Refunds paid", fx(-x.refund)], ["Expenses paid", fx(-x.exp)]], ["Net cash for the day", fx(x.cashIn - x.refund - x.exp)]) +
+      tbl("collected_by_method", ["Method and currency", "Amount", "EGP equivalent"], Object.entries(M.pm).map(([k, a]) => [k, fx(a.amt), fx(a.egp)])) +
+      tbl("collected_by_staff", ["Staff", "EGP"], Object.entries(M.byStaff).map(([k, a]) => [k, fx(a)])) +
+      tbl("discounts_given", ["Booking", "Description", "EGP"], disc.map((c) => [c.reservation_id, c.description, fx(conv(c.amount, c.currency, "EGP"))]));
+  } else if (v === "month") {
+    const m = S.rep.month, from = m + "-01", to = monthEnd(m), M = finModel(D, from, to); const rows = [];
+    for (let d = from; d <= to; d = addDays(d, 1)) { const x = M.dayMap[d] || { nights: 0, room: 0, other: 0, cashIn: 0, refund: 0, exp: 0 }; rows.push([d, x.nights, pct(x.nights, S.rooms.length), fx(x.room), fx(x.other), fx(x.cashIn), fx(-x.refund), fx(-x.exp), fx(x.cashIn - x.refund - x.exp)]); }
+    body = `<div class="bar"><span>Month</span><input type="month" id="r_month" value="${m}"><button class="hot" onclick="runMonth()">Show</button></div>` + note +
+      tbl("monthly_close_" + m, ["Day", "Rooms sold", "Occ.", "Room revenue", "Other charges", "Cash in", "Refunds", "Expenses", "Net cash"], rows, ["Total", M.nights, pct(M.nights, M.cap), fx(M.roomRev), fx(M.otherRev), fx(M.cashIn), fx(-M.refunds), fx(-M.expAll), fx(M.netCash)]);
+  } else if (v === "kpi") {
+    const M = finModel(D, S.rep.from, S.rep.to); const adr = M.nights ? M.roomRev / M.nights : 0, revpar = M.cap ? M.roomRev / M.cap : 0, alos = M.resSet.size ? M.nights / M.resSet.size : 0;
+    const names = [...new Set([...Object.keys(M.roomBySrc), ...Object.keys(M.otherBySrc)])];
+    body = rangeBar + note + tbl("key_figures", ["Measure", "Value"], [["Occupancy", pct(M.nights, M.cap)], ["Room nights sold", M.nights], ["ADR (average room rate per night sold)", fx(adr)], ["RevPAR (room revenue per available room-night)", fx(revpar)], ["Average length of stay (nights)", alos.toFixed(2)], ["Bookings with nights in the period", M.resSet.size], ["Cancelled / no-show bookings (all time)", resv.filter((r) => ["cancelled", "no_show"].includes(r.status)).length]]) +
+      tbl("by_source_and_commission", ["Source", "Nights", "Share of nights", "Revenue", "Commission %", "Commission", "Net revenue"], names.map((n) => { const rev = (M.roomBySrc[n] || 0) + (M.otherBySrc[n] || 0), s = S.allSources.find((x) => x.name === n) || {}; return [n, M.nightsBySrc[n] || 0, pct(M.nightsBySrc[n] || 0, M.nights), fx(rev), Number(s.commission_pct || 0) + "%", fx(M.commBySrc[n] || 0), fx(rev - (M.commBySrc[n] || 0))]; }), ["All", M.nights, "100%", fx(M.roomRev + Object.values(M.otherBySrc).reduce((a, b) => a + b, 0)), "", fx(M.commission), fx(M.grossRev - M.commission - (M.kinds.visa_surcharge || 0))]) +
+      tbl("by_room_type", ["Room type", "Nights", "Revenue", "ADR"], Object.entries(M.byType).map(([k, a]) => [k, a.n, fx(a.rev), fx(a.n ? a.rev / a.n : 0)])) +
+      tbl("occupancy_by_room", ["Room", "Nights", "Occupancy %"], S.rooms.map((r) => [r.number, M.nightsByRoom[r.id] || 0, pct(M.nightsByRoom[r.id] || 0, M.dayCount)]), ["All rooms", M.nights, pct(M.nights, M.cap)]);
+  } else if (v === "funds") {
+    const F = fundsPosition(D); const ids = [...new Set(F.rows.map((r) => r.pg).filter(Boolean))].slice(0, 150); const gm = {};
+    if (ids.length) { const { data } = await sb.from("guests_safe").select("id,full_name").in("id", ids); (data || []).forEach((g) => (gm[g.id] = g.full_name)); }
+    const refunds = pays.filter((p) => !p.voided && Number(p.amount) < 0 && ldate(p.created_at) >= S.rep.from && ldate(p.created_at) <= S.rep.to);
+    const deps = pays.filter((p) => !p.voided && p.is_deposit && ldate(p.created_at) >= S.rep.from && ldate(p.created_at) <= S.rep.to);
+    const nm = (r) => gm[r.pg] || r.group || "";
+    body = rangeBar + `<p class="muted">Position as of today. "Held" is money guests paid ahead for nights not yet stayed (you owe them the stay). "Owed to you" is what open bookings still have to pay for nights already stayed.</p>` +
+      tbl("guest_funds_summary", ["Item", "EGP"], [["Prepayments held for future nights (in-house and booked)", fx(F.held)], ["Owed to you by open bookings", fx(F.owed)], ["Departed: refund or credit still owed to guests", fx(F.refundDue)], ["Departed: unpaid balances", fx(F.unpaidDeparted)]]) +
+      tbl("bookings_with_a_gap", ["Booking", "Guest", "Status", "Source", "Earned", "Paid", "Paid minus earned"], F.rows.sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff)).slice(0, 200).map((r) => [r.id, nm(r), r.status, r.source, fx(r.earned), fx(r.paid), fx(r.diff)])) +
+      tbl("refund_ledger", ["Date", "Booking", "Method", "Amount", "Note", "By"], refunds.map((p) => [ldate(p.created_at), p.reservation_id, p.method, fx(Number(p.amount)) + " " + p.currency, p.note || "", (S.staff.find((s) => s.id === p.created_by) || {}).full_name || ""])) +
+      tbl("deposit_ledger", ["Date", "Booking", "Method", "Amount", "Note"], deps.map((p) => [ldate(p.created_at), p.reservation_id, p.method, fx(Number(p.amount)) + " " + p.currency, p.note || ""]));
+  } else {
+    const aud = (await sb.from("audit_log").select("*").order("at", { ascending: false }).limit(200)).data || [];
+    const who = (id) => (S.staff.find((x) => x.id === id) || {}).full_name || "";
+    body = tbl("audit_log_last_200", ["When", "Who", "Table", "Action", "Row"], aud.map((a) => [new Date(a.at).toLocaleString(), who(a.actor), a.table_name, a.action, a.row_id]));
   }
-  const chRev = {};
-  for (const c of charges) if (!c.voided && c.charge_date >= from && c.charge_date <= to) chRev[c.kind] = (chRev[c.kind] || 0) + egp(c.amount, c.currency);
-  const roomTotal = Object.values(roomRev).reduce((a, b) => a + b, 0), chTotal = Object.values(chRev).reduce((a, b) => a + b, 0);
-
-  // payments in range
-  const pm = {};
-  for (const p of pays) { if (p.voided) continue; const d = (p.created_at || "").slice(0, 10); if (d < from || d > to) continue;
-    const k = p.method + " " + p.currency; pm[k] = pm[k] || { amt: 0, egp: 0 }; pm[k].amt += Number(p.amount); pm[k].egp += Number(p.amount) * Number(p.rate_to_egp); }
-
-  // balances per source (all time, excluding cancelled room nights)
-  const bal = {};
-  for (const st of stays) { const r = rm[st.reservation_id]; if (!r || ["cancelled", "no_show"].includes(r.status)) continue; const k = srcName(r.source_id); bal[k] = bal[k] || { t: 0, p: 0 }; bal[k].t += egp(st.nights * st.rate_per_night, r.currency); }
-  for (const c of charges) { if (c.voided) continue; const r = rm[c.reservation_id]; if (!r) continue; const k = srcName(r.source_id); bal[k] = bal[k] || { t: 0, p: 0 }; bal[k].t += egp(c.amount, c.currency); }
-  for (const p of pays) { if (p.voided) continue; const r = rm[p.reservation_id]; if (!r) continue; const k = srcName(r.source_id); bal[k] = bal[k] || { t: 0, p: 0 }; bal[k].p += Number(p.amount) * Number(p.rate_to_egp); }
-
-  const days = dayDiff(from, toX), cap = S.rooms.length * days;
-  const aud = (await sb.from("audit_log").select("*").order("at", { ascending: false }).limit(200)).data || [];
-  const who = (id) => (S.staff.find((x) => x.id === id) || {}).full_name || "";
-
-  $("#main").innerHTML = `<div class="bar"><span>From</span><input type="date" id="r_from" value="${from}"><span>to</span><input type="date" id="r_to" value="${to}"><button class="hot" onclick="runReports()">Run</button></div>
-   <p class="muted">All amounts in EGP at today's rates (payments at the rate they were taken). Cancelled and no-show bookings are excluded from room revenue.</p>` +
-   tbl("revenue_by_source", ["Source", "Room revenue EGP"], Object.entries(roomRev).map(([k, v]) => [k, fx(v)]), ["Room total", fx(roomTotal)]) +
-   tbl("other_charges", ["Charge type", "EGP"], Object.entries(chRev).map(([k, v]) => [k.replace("_", " "), fx(v)]), ["Charges total", fx(chTotal)]) +
-   tbl("payments_by_method", ["Method and currency", "Amount", "EGP equivalent"], Object.entries(pm).map(([k, v]) => [k, fx(v.amt), fx(v.egp)])) +
-   tbl("balances_by_source_all_time", ["Source", "Billed EGP", "Paid EGP", "Balance EGP"], Object.entries(bal).map(([k, v]) => [k, fx(v.t), fx(v.p), fx(v.t - v.p)]).sort((a, b) => parseFloat(b[3].replace(/,/g, "")) - parseFloat(a[3].replace(/,/g, "")))) +
-   tbl("occupancy_by_room", ["Room", "Nights", "Occupancy %"], S.rooms.map((r) => [r.number, occ[r.id] || 0, days ? (((occ[r.id] || 0) / days) * 100).toFixed(0) + "%" : ""]), ["All rooms", nightsTotal, cap ? ((nightsTotal / cap) * 100).toFixed(0) + "%" : ""]) +
-   tbl("audit_log_last_200", ["When", "Who", "Table", "Action", "Row"], aud.map((a) => [new Date(a.at).toLocaleString(), who(a.actor), a.table_name, a.action, a.row_id]));
+  $("#main").innerHTML = nav + body;
 }
+
+// ---------- Expenses (manager and admin) ----------
+S.exp = { month: iso(new Date()).slice(0, 7) };
+window.runExpMonth = () => { S.exp.month = $("#e_month").value || S.exp.month; renderExpenses(); };
+async function renderExpenses() {
+  if (!isMgr()) return;
+  const m = S.exp.month, from = m + "-01", to = monthEnd(m);
+  const [cats, ex] = await Promise.all([all("expense_categories", true), sb.from("expenses").select("*").gte("expense_date", from).lte("expense_date", to).order("expense_date", { ascending: false })]);
+  if (ex.error) { $("#main").innerHTML = `<p id="err">${esc(ex.error.message)} (has the finance SQL patch been run?)</p>`; return; }
+  const list = ex.data || [], cm = Object.fromEntries(cats.map((c) => [c.id, c]));
+  const live = list.filter((e) => !e.voided), egp = (e) => Number(e.amount) * Number(e.rate_to_egp);
+  const byCat = {}; live.forEach((e) => { const n = (cm[e.category_id] || {}).name || "?"; byCat[n] = (byCat[n] || 0) + egp(e); });
+  const total = live.reduce((a, e) => a + egp(e), 0);
+  $("#main").innerHTML = `<div class="bar"><span>Month</span><input type="month" id="e_month" value="${m}"><button class="hot" onclick="runExpMonth()">Show</button><b style="margin-left:12px">${fx(total)} EGP spent</b></div>
+    <div class="list"><h3>Add expense</h3><div style="padding:10px"><div class="form">
+      <label>Date<input type="date" id="e_date" value="${iso(new Date())}"></label>
+      <label>Category<select id="e_cat">${cats.filter((c) => c.active).map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select></label>
+      <label class="full">Description<input id="e_desc" placeholder="what was it for"></label>
+      <label>Supplier (optional)<input id="e_sup"></label>
+      <label>Paid by<select id="e_m"><option value="cash">Cash</option><option value="visa">Card</option><option value="bank_transfer">Bank transfer</option><option value="wallet">Wallet</option></select></label>
+      <label>Amount<input id="e_amt" type="number" step="0.01"></label>
+      <label>Currency<select id="e_cur">${["EGP", "USD", "EUR"].map((c) => `<option>${c}</option>`).join("")}</select></label></div>
+      <div id="e_err" style="color:var(--bad)"></div><button class="hot" onclick="addExpense()">Save expense</button></div></div>` +
+    tbl("expenses_" + m, ["Date", "Category", "Description", "Supplier", "Paid by", "Amount", "EGP", "Status"], list.map((e) => [e.expense_date, (cm[e.category_id] || {}).name || "", e.description, e.supplier || "", e.method, fx(Number(e.amount)) + " " + e.currency, fx(egp(e)), e.voided ? "void: " + (e.void_reason || "") : ""]), ["Total", "", "", "", "", "", fx(total), ""]) +
+    `<div class="list"><h3>Void an expense</h3><div style="padding:10px">${live.map((e) => `<div class="r" style="cursor:default"><span class="muted">${e.expense_date}</span><span style="flex:1">${esc(e.description)}</span><span>${fx(egp(e))}</span><button onclick="voidExp(${e.id})">Void</button></div>`).join("") || '<span class="muted">Nothing to void</span>'}</div></div>` +
+    tbl("by_category_" + m, ["Category", "EGP", "Share"], Object.entries(byCat).map(([k, x]) => [k, fx(x), pct(x, total)]), ["Total", fx(total), "100%"]);
+}
+window.addExpense = async () => {
+  const amt = +$("#e_amt").value, cur = $("#e_cur").value, d = $("#e_desc").value.trim();
+  const e = (t) => ($("#e_err").textContent = t);
+  if (!amt || amt <= 0 || !d) return e("Enter a description and an amount above zero.");
+  if (!S.R[cur]) return e("Set the exchange rate in the Admin tab first.");
+  const { error } = await sb.from("expenses").insert({ expense_date: $("#e_date").value, category_id: +$("#e_cat").value, description: d, supplier: $("#e_sup").value.trim() || null, amount: amt, currency: cur, rate_to_egp: S.R[cur], method: $("#e_m").value, created_by: S.me.id });
+  error ? e(error.message) : renderExpenses();
+};
+window.voidExp = async (id) => { const reason = prompt("Reason for voiding this expense?"); if (!reason) return; const { error } = await sb.from("expenses").update({ voided: true, void_reason: reason }).eq("id", id); error ? alert(error.message) : renderExpenses(); };
 
 // ---------- Admin ----------
 async function renderAdmin() {
@@ -631,6 +788,7 @@ async function renderAdmin() {
     <td><button onclick="saveRoom(${r.id})">Save</button> <button class="bad" onclick="delRow('rooms',${r.id})">Delete</button></td></tr>`;
   const src = (r) => `<tr><td><input value="${esc(r.name)}" id="sn${r.id}"></td>
     <td><select id="sk${r.id}">${["direct", "platform", "agency", "other"].map((k) => `<option ${r.kind === k ? "selected" : ""}>${k}</option>`).join("")}</select></td>
+    <td><input type="number" min="0" max="100" step="0.1" id="sc${r.id}" value="${r.commission_pct || 0}" style="width:80px"></td>
     <td><input type="checkbox" id="sa${r.id}" ${r.active ? "checked" : ""}></td>
     <td><button onclick="saveSource(${r.id})">Save</button> <button class="bad" onclick="delRow('sources',${r.id})">Delete</button></td></tr>`;
   $("#main").innerHTML = `<div class="list"><h3>Rooms</h3><div style="padding:10px;overflow:auto"><table style="width:100%"><tr class="muted"><td>Room</td><td>Max guests</td><td>Description</td><td>Active</td><td></td></tr>
@@ -646,9 +804,9 @@ async function renderAdmin() {
     <label>Password (min 6, must be different from everyone else's)<input id="ns_p" type="text"></label></div>
     <button class="hot" onclick="addStaff()">Create login</button>
     <p class="muted">People sign in with their password only, so every password must be different. You choose it; they can change it themselves with "My password". Switch a person off with Active rather than deleting.</p></div></div>
-    <div class="list"><h3>Sources</h3><div style="padding:10px;overflow:auto"><table style="width:100%"><tr class="muted"><td>Name</td><td>Kind</td><td>Active</td><td></td></tr>
+    <div class="list"><h3>Sources</h3><div style="padding:10px;overflow:auto"><table style="width:100%"><tr class="muted"><td>Name</td><td>Kind</td><td>Commission %</td><td>Active</td><td></td></tr>
     ${S.allSources.map(src).join("")}
-    <tr><td><input id="nsn" placeholder="New source"></td><td><select id="nsk"><option>direct</option><option>platform</option><option selected>agency</option><option>other</option></select></td><td></td><td><button class="hot" onclick="addSource()">Add source</button></td></tr></table></div></div>
+    <tr><td><input id="nsn" placeholder="New source"></td><td><select id="nsk"><option>direct</option><option>platform</option><option selected>agency</option><option>other</option></select></td><td><input id="nsc" type="number" min="0" max="100" step="0.1" value="0" style="width:80px"></td><td></td><td><button class="hot" onclick="addSource()">Add source</button></td></tr></table></div></div>
     <div class="list"><h3>Exchange rates (EGP per 1 unit)</h3><div style="padding:10px">
     ${["USD", "EUR"].map((c) => { const r = S.rateInfo[c] || {}; return `<div class="bar"><b style="width:40px">${c}</b><span>Live: ${r.live_rate ? Number(r.live_rate).toFixed(2) : "n/a"}</span>
       <span>Desk rate:</span><input id="dk${c}" type="number" step="0.01" style="width:100px" value="${r.desk_rate ?? ""}" placeholder="use live">
@@ -682,8 +840,8 @@ window.addStaff = async () => {
 };
 window.saveRoom = async (id) => adminDone((await sb.from("rooms").update({ number: $("#rn" + id).value.trim(), max_pax: +$("#rp" + id).value || 2, notes: $("#rd" + id).value || null, active: $("#ra" + id).checked }).eq("id", id)).error);
 window.addRoom = async () => { const n = $("#nrn").value.trim(); if (!n) return; adminDone((await sb.from("rooms").insert({ number: n, max_pax: +$("#nrp").value || 2, notes: $("#nrd").value || null })).error); };
-window.saveSource = async (id) => adminDone((await sb.from("sources").update({ name: $("#sn" + id).value.trim(), kind: $("#sk" + id).value, active: $("#sa" + id).checked }).eq("id", id)).error);
-window.addSource = async () => { const n = $("#nsn").value.trim(); if (!n) return; adminDone((await sb.from("sources").insert({ name: n, kind: $("#nsk").value })).error); };
+window.saveSource = async (id) => adminDone((await sb.from("sources").update({ name: $("#sn" + id).value.trim(), kind: $("#sk" + id).value, commission_pct: +$("#sc" + id).value || 0, active: $("#sa" + id).checked }).eq("id", id)).error);
+window.addSource = async () => { const n = $("#nsn").value.trim(); if (!n) return; adminDone((await sb.from("sources").insert({ name: n, kind: $("#nsk").value, commission_pct: +$("#nsc").value || 0 })).error); };
 window.saveDesk = async (c) => { const v = $("#dk" + c).value; const r = S.rateInfo[c] || {};
   adminDone((await sb.from("exchange_rates").insert({ currency: c, live_rate: r.live_rate || null, desk_rate: v === "" ? null : +v, set_by: S.me.id })).error); };
 window.refreshLive = async () => { await fetchLive(); render(); };
