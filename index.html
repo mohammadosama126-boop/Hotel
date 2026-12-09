@@ -47,6 +47,14 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
 .list div.r{padding:9px 12px;border-bottom:1px solid var(--line);cursor:pointer;display:flex;gap:10px}
 .list div.r:last-child{border-bottom:0}
 .muted{color:var(--quiet)}
+.tgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;margin-bottom:14px}
+.tbtn{height:84px;background:#fff;font-size:15px}.tbtn.busy{background:#fef3c7;border-color:#f59e0b}
+.pos2{display:grid;grid-template-columns:1fr minmax(300px,380px);gap:12px;align-items:start}
+@media(max-width:800px){.pos2{grid-template-columns:1fr}}
+.mgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}.mbtn{min-height:78px;background:#fff}
+.tl{display:flex;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line)}.tl.new{background:#f0f9ff}
+.chip{font-size:11px;padding:1px 6px;border-radius:9px;background:#e5e7eb}.chip.new{background:#dbeafe}
+.tot{padding:10px 12px}.tot div{display:flex;justify-content:space-between}.tot .grand{font-size:18px;font-weight:700;border-top:1px solid var(--line);margin-top:6px;padding-top:6px}
 </style>
 </head>
 <body>
@@ -94,7 +102,7 @@ async function boot() {
     await sb.auth.signOut();
     return showLogin(error ? "Database error: " + error.message : (!me ? "No staff row found for this login (id " + data.session.user.id + ")." : "This staff account is switched off."));
   }
-  S.me = me;
+  S.me = me; if (me.role === "waiter" && !["pos"].includes(S.tab)) S.tab = "pos";
   watchIdle();
   await loadRefs();
   await render();
@@ -149,15 +157,17 @@ async function loadRange(from, to) {
 
 // ---------- Layout ----------
 async function render() {
-  $("#app").innerHTML = `<header><b>Hotel Manager</b>
-    <button class="tab ${S.tab === "grid" ? "on" : ""}" onclick="setTab('grid')">Rooming grid</button>
-    <button class="tab ${S.tab === "today" ? "on" : ""}" onclick="setTab('today')">Today</button>
-    ${isMgr() ? `<button class="tab ${S.tab === "reports" ? "on" : ""}" onclick="setTab('reports')">Reports</button>` : ""}
-    ${isMgr() ? `<button class="tab ${S.tab === "expenses" ? "on" : ""}" onclick="setTab('expenses')">Expenses</button>` : ""}
-    ${S.me.role === "admin" ? `<button class="tab ${S.tab === "admin" ? "on" : ""}" onclick="setTab('admin')">Admin</button>` : ""}
+  const w = S.me.role === "waiter", T = (k, n) => `<button class="tab ${S.tab === k ? "on" : ""}" onclick="setTab('${k}')">${n}</button>`;
+  $("#app").innerHTML = `<header><b>${w ? "Restaurant" : "Hotel Manager"}</b>
+    ${w ? "" : T("grid", "Rooming grid") + T("today", "Today")}${S.me.role !== "reception" ? T("pos", "Restaurant") : ""}
+    ${isMgr() ? T("stock", "Stock") + T("reports", "Reports") + T("expenses", "Expenses") + T("rsetup", "Restaurant setup") : ""}
+    ${S.me.role === "admin" ? T("admin", "Admin") : ""}
     <span class="sp"></span><span class="muted">${esc(S.me.full_name)} (${S.me.role})</span>
     <button onclick="myPw()">My password</button><button onclick="logout()">Sign out</button></header><main id="main"></main>`;
-  S.tab === "grid" ? await renderGrid() : S.tab === "today" ? await renderToday() : S.tab === "reports" ? await renderReports() : S.tab === "expenses" ? await renderExpenses() : await renderAdmin();
+  const okTabs = { waiter: ["pos"], reception: ["grid", "today"], manager: ["grid", "today", "pos", "stock", "reports", "expenses", "rsetup"], admin: ["grid", "today", "pos", "stock", "reports", "expenses", "rsetup", "admin"] }[S.me.role] || ["grid"];
+  if (!okTabs.includes(S.tab)) S.tab = okTabs[0];
+  const t = S.tab;
+  t === "grid" ? await renderGrid() : t === "today" ? await renderToday() : t === "reports" ? await renderReports() : t === "expenses" ? await renderExpenses() : t === "pos" ? await renderPOS() : t === "stock" ? await renderStock() : t === "rsetup" ? await renderRSetup() : await renderAdmin();
 }
 window.setTab = (t) => { S.tab = t; render(); };
 window.logout = logout;
@@ -258,7 +268,7 @@ async function fetchLive() {
 }
 const conv = (amt, from, to) => (S.R[from] && S.R[to] ? (amt * S.R[from]) / S.R[to] : NaN);
 const money = (n, c) => (isFinite(n) ? n.toLocaleString("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " " + c : "set rate");
-const isMgr = () => S.me.role !== "reception";
+const isMgr = () => ["admin", "manager"].includes(S.me.role);
 
 // ---------- Guest bill ----------
 async function openBill(resId, showCur) {
@@ -455,7 +465,7 @@ function guestBlock(i, g, hideId) {
 // ctx: {ci, co, n, roomId} for new; {stay, res, guests} for edit
 function bookingForm(ctx) {
   const edit = !!ctx.stay;
-  const canPrice = S.me.role !== "reception";
+  const canPrice = isMgr();
   const res = ctx.res || {}, stay = ctx.stay || {};
   const roomId = edit ? stay.room_id : ctx.roomId;
   const ci = edit ? stay.check_in : ctx.ci, co = edit ? stay.check_out : ctx.co;
@@ -629,6 +639,9 @@ function finModel(D, from, to) {
     if (c.kind !== "visa_surcharge") M.otherBySrc[sname] = (M.otherBySrc[sname] || 0) + v;
     if (c.outsourced_cost) M.cosOut += egp(c.outsourced_cost, c.currency);
   }
+  const pit = {}; for (const i of D.posI || []) if (i.status !== "void") (pit[i.order_id] = pit[i.order_id] || []).push(i);
+  M.posRev = 0;
+  for (const o of D.posO || []) { if (o.status !== "paid" || !o.closed_at) continue; const d = ldate(o.closed_at); if (d < from || d > to) continue; const t = ordTotal(o, pit[o.id] || []); M.posRev += t; day(d).other += t; M.kinds["restaurant (paid at table)"] = (M.kinds["restaurant (paid at table)"] || 0) + t; }
   M.otherRev = Object.values(M.kinds).reduce((a, b) => a + b, 0);
   M.grossRev = M.roomRev + M.otherRev;
   M.commission = 0; M.commBySrc = {};
@@ -641,6 +654,11 @@ function finModel(D, from, to) {
     if (v >= 0) day(d).cashIn += v; else day(d).refund += -v;
     const who = (S.staff.find((s) => s.id === p.created_by) || {}).full_name || "?"; M.byStaff[who] = (M.byStaff[who] || 0) + v;
   }
+  for (const p of D.posP || []) {
+    const d = ldate(p.created_at); if (d < from || d > to) continue; const v = Number(p.amount) * Number(p.rate_to_egp); const k = p.method + " " + p.currency;
+    const x = (M.pm[k] = M.pm[k] || { amt: 0, egp: 0 }); x.amt += Number(p.amount); x.egp += v; day(d).cashIn += v;
+    const who = (S.staff.find((s) => s.id === p.created_by) || {}).full_name || "?"; M.byStaff[who] = (M.byStaff[who] || 0) + v;
+  }
   M.cashIn = Object.values(dayMap).reduce((a, x) => a + x.cashIn, 0); M.refunds = Object.values(dayMap).reduce((a, x) => a + x.refund, 0);
   M.expAll = 0; M.expList = [];
   for (const e of D.exps) {
@@ -648,9 +666,10 @@ function finModel(D, from, to) {
     const c = cats[e.category_id] || { name: "?", kind: "operating" }; const v = Number(e.amount) * Number(e.rate_to_egp);
     day(e.expense_date).exp += v; M.expAll += v; M.expByCat[c.name] = (M.expByCat[c.name] || 0) + v; M.expKind[c.kind] = (M.expKind[c.kind] || 0) + v;
   }
-  M.cosExp = M.expKind.cost_of_sales || 0; M.capex = M.expKind.capex || 0;
-  M.opex = M.expAll - M.cosExp - M.capex;
-  M.cos = M.cosOut + M.cosExp; M.grossProfit = M.netRev - M.cos; M.opProfit = M.grossProfit - M.opex;
+  M.cosExp = M.expKind.cost_of_sales || 0; M.capex = M.expKind.capex || 0; M.inv = M.expKind.inventory || 0;
+  M.cosFood = 0; for (const m of D.stk || []) { if (!["sale", "waste", "count"].includes(m.reason)) continue; const d = ldate(m.created_at); if (d < from || d > to) continue; M.cosFood += -Number(m.qty) * Number(m.unit_cost || 0); }
+  M.opex = M.expAll - M.cosExp - M.capex - M.inv;
+  M.cos = M.cosOut + M.cosExp + M.cosFood; M.grossProfit = M.netRev - M.cos; M.opProfit = M.grossProfit - M.opex;
   M.netCash = M.cashIn - M.refunds - M.expAll;
   M.dayCount = dayDiff(from, toX); M.cap = S.rooms.length * M.dayCount;
   return M;
@@ -681,9 +700,10 @@ function fundsPosition(D) {
 async function renderReports() {
   if (!isMgr()) return;
   $("#main").innerHTML = '<p class="muted">Loading...</p>';
-  const [stays, resv, charges, pays, exps, cats] = await Promise.all([all("stays"), all("reservations"), all("charges"), all("payments"), all("expenses", true), all("expense_categories", true)]);
-  const D = { stays, resv, charges, pays, exps, cats };
-  const v = S.rep.view; const tabs = [["overview", "Profit and loss"], ["day", "Daily close"], ["month", "Monthly close"], ["kpi", "Performance and sources"], ["funds", "Guest funds and refunds"], ["audit", "Audit log"]];
+  const [stays, resv, charges, pays, exps, cats, posO, posI, posP, stk, shifts] = await Promise.all([all("stays"), all("reservations"), all("charges"), all("payments"), all("expenses", true), all("expense_categories", true), all("pos_orders", true), all("pos_order_items", true), all("pos_payments", true), all("stock_moves", true), all("pos_shifts", true)]);
+  const D = { stays, resv, charges, pays, exps, cats, posO, posI, posP, stk, shifts };
+  if (!P.items.length) await loadPOS();
+  const v = S.rep.view; const tabs = [["overview", "Profit and loss"], ["day", "Daily close"], ["month", "Monthly close"], ["kpi", "Performance and sources"], ["restaurant", "Restaurant"], ["funds", "Guest funds and refunds"], ["audit", "Audit log"]];
   const nav = `<div class="bar">${tabs.map(([k, n]) => `<button class="tab ${v === k ? "on" : ""}" onclick="repView('${k}')">${n}</button>`).join("")}</div>`;
   const rangeBar = `<div class="bar"><span>From</span><input type="date" id="r_from" value="${S.rep.from}"><span>to</span><input type="date" id="r_to" value="${S.rep.to}"><button class="hot" onclick="runReports()">Run</button></div>`;
   const note = '<p class="muted">All amounts in EGP. Room revenue is earned night by night (a night counts on the day it is slept). Other charges count on their charge date. Payments count on the day the money was taken, at the rate used then. Cancelled and no-show room nights are not revenue.</p>';
@@ -696,7 +716,7 @@ async function renderReports() {
         ["Room revenue (nights stayed)", fx(M.roomRev), pct(M.roomRev, g)], ...kindRows,
         ["Gross revenue", fx(g), "100%"], ["Less: source commissions", fx(-M.commission), pct(M.commission, g)], ["Net revenue", fx(M.netRev), pct(M.netRev, g)],
         ["Less: cost of sales (outsourced tours, food, laundry...)", fx(-M.cos), pct(M.cos, g)], ["Gross profit", fx(M.grossProfit), pct(M.grossProfit, g)],
-        ...Object.entries(M.expByCat).filter(([n]) => !(D.cats.find((c) => c.name === n && ["cost_of_sales", "capex"].includes(c.kind)))).map(([n, x]) => ["  " + n, fx(-x), pct(x, g)]),
+        ...Object.entries(M.expByCat).filter(([n]) => !(D.cats.find((c) => c.name === n && ["cost_of_sales", "capex", "inventory"].includes(c.kind)))).map(([n, x]) => ["  " + n, fx(-x), pct(x, g)]),
         ["Less: operating expenses", fx(-M.opex), pct(M.opex, g)]], ["Operating profit", fx(M.opProfit), pct(M.opProfit, g)]) +
       tbl("cash_view", ["Cash line", "EGP"], [["Payments received", fx(M.cashIn)], ["Refunds paid out", fx(-M.refunds)], ["Expenses paid", fx(-M.expAll)], ["of which equipment and furniture (not in profit)", fx(-M.capex)]], ["Net cash movement", fx(M.netCash)]) +
       tbl("earned_vs_cash", ["", "EGP"], [["Revenue earned (gross)", fx(g)], ["Cash received (net of refunds)", fx(M.cashIn - M.refunds)]], ["Difference (deposits taken ahead, or balances still owed)", fx(M.cashIn - M.refunds - g)]) +
@@ -723,6 +743,8 @@ async function renderReports() {
       tbl("by_source_and_commission", ["Source", "Nights", "Share of nights", "Revenue", "Commission %", "Commission", "Net revenue"], names.map((n) => { const rev = (M.roomBySrc[n] || 0) + (M.otherBySrc[n] || 0), s = S.allSources.find((x) => x.name === n) || {}; return [n, M.nightsBySrc[n] || 0, pct(M.nightsBySrc[n] || 0, M.nights), fx(rev), Number(s.commission_pct || 0) + "%", fx(M.commBySrc[n] || 0), fx(rev - (M.commBySrc[n] || 0))]; }), ["All", M.nights, "100%", fx(M.roomRev + Object.values(M.otherBySrc).reduce((a, b) => a + b, 0)), "", fx(M.commission), fx(M.grossRev - M.commission - (M.kinds.visa_surcharge || 0))]) +
       tbl("by_room_type", ["Room type", "Nights", "Revenue", "ADR"], Object.entries(M.byType).map(([k, a]) => [k, a.n, fx(a.rev), fx(a.n ? a.rev / a.n : 0)])) +
       tbl("occupancy_by_room", ["Room", "Nights", "Occupancy %"], S.rooms.map((r) => [r.number, M.nightsByRoom[r.id] || 0, pct(M.nightsByRoom[r.id] || 0, M.dayCount)]), ["All rooms", M.nights, pct(M.nights, M.cap)]);
+  } else if (v === "restaurant") {
+    body = restaurantReport(D, S.rep.from, S.rep.to, rangeBar);
   } else if (v === "funds") {
     const F = fundsPosition(D); const ids = [...new Set(F.rows.map((r) => r.pg).filter(Boolean))].slice(0, 150); const gm = {};
     if (ids.length) { const { data } = await sb.from("guests_safe").select("id,full_name").in("id", ids); (data || []).forEach((g) => (gm[g.id] = g.full_name)); }
@@ -797,10 +819,10 @@ async function renderAdmin() {
 
     <div class="list"><h3>Staff</h3><div style="padding:10px;overflow:auto"><table style="width:100%"><tr class="muted"><td>Name</td><td>Role</td><td>Active</td><td></td></tr>
     ${S.staff.map((m) => `<tr><td><input id="tn${m.id}" value="${esc(m.full_name)}"></td>
-      <td><select id="tr${m.id}" ${m.id === S.me.id ? "disabled" : ""}>${["admin", "manager", "reception"].map((r) => `<option ${m.role === r ? "selected" : ""}>${r}</option>`).join("")}</select></td>
+      <td><select id="tr${m.id}" ${m.id === S.me.id ? "disabled" : ""}>${["admin", "manager", "reception", "waiter"].map((r) => `<option ${m.role === r ? "selected" : ""}>${r}</option>`).join("")}</select></td>
       <td><input type="checkbox" id="ta${m.id}" ${m.active ? "checked" : ""} ${m.id === S.me.id ? "disabled" : ""}></td>
       <td><button onclick="saveStaff('${m.id}')">Save</button> <button onclick="setPw('${m.id}','${esc(m.full_name)}')">Set password</button></td></tr>`).join("")}</table>
-    <h4>Add staff login</h4><div class="form"><label>Full name<input id="ns_n"></label><label>Role<select id="ns_r"><option>reception</option><option>manager</option><option>admin</option></select></label>
+    <h4>Add staff login</h4><div class="form"><label>Full name<input id="ns_n"></label><label>Role<select id="ns_r"><option>reception</option><option>waiter</option><option>manager</option><option>admin</option></select></label>
     <label>Password (min 6, must be different from everyone else's)<input id="ns_p" type="text"></label></div>
     <button class="hot" onclick="addStaff()">Create login</button>
     <p class="muted">People sign in with their password only, so every password must be different. You choose it; they can change it themselves with "My password". Switch a person off with Active rather than deleting.</p></div></div>
@@ -847,6 +869,352 @@ window.saveDesk = async (c) => { const v = $("#dk" + c).value; const r = S.rateI
 window.refreshLive = async () => { await fetchLive(); render(); };
 window.saveVisa = async () => adminDone((await sb.from("settings").upsert({ key: "visa_surcharge_pct", value: +$("#visa").value || 0 })).error);
 window.delRow = async (t, id) => { if (!confirm("Delete this permanently?")) return; adminDone((await sb.from(t).delete().eq("id", id)).error); };
+
+// ======================= Restaurant and cafe POS =======================
+const P = { tables: [], cats: [], items: [], vars: [], extras: [], ings: [], cfg: { pct: 0, rs: false, header: "Restaurant" }, shift: null, orders: [], oitems: [], cat: null, order: null, lines: [], pays: [], view: "levels", stkView: "levels" };
+const isPOSMgr = () => ["admin", "manager"].includes(S.me.role);
+const num = (v) => Number(v) || 0;
+const lineAmt = (i) => i.qty * (num(i.unit_price) + num(i.extras_total));
+const ordSub = (items) => items.filter((i) => i.status !== "void").reduce((a, i) => a + lineAmt(i), 0);
+const ordTotal = (o, items) => Math.round(Math.max(ordSub(items) - num(o.discount), 0) * (1 + num(o.service_pct) / 100) * 100) / 100;
+const ordPaid = (pays) => pays.reduce((a, p) => a + num(p.amount) * num(p.rate_to_egp), 0);
+const natural = (a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true });
+const nm = (x) => x.name + (x.name_ar ? " / " + x.name_ar : "");
+
+function popup(html, wide) {
+  const d = document.createElement("dialog"); d.style.width = wide ? "min(760px,96vw)" : "min(480px,96vw)"; d.innerHTML = html;
+  document.body.appendChild(d); d.addEventListener("close", () => d.remove()); d.showModal();
+  return { el: d, q: (s) => d.querySelector(s), close: () => d.close() };
+}
+// Manager approval: managers approve with their own login; waiters type a manager's password.
+function approval(title, needReason = true) {
+  return new Promise((res) => {
+    const p = popup(`<h3 style="margin-top:0">${esc(title)}</h3>${needReason ? `<label class="muted">Reason<input id="ap_r" style="width:100%"></label>` : ""}
+      ${isPOSMgr() ? "" : `<label class="muted">Manager password<input id="ap_p" type="password" style="width:100%" autocomplete="off"></label>`}
+      <div class="act"><button class="hot" id="ap_ok">Confirm</button><button id="ap_no">Cancel</button></div>`);
+    let done = false; const fin = (v) => { if (!done) { done = true; p.close(); res(v); } };
+    p.el.addEventListener("close", () => fin(null));
+    p.q("#ap_no").onclick = () => fin(null);
+    p.q("#ap_ok").onclick = () => {
+      const reason = needReason ? p.q("#ap_r").value.trim() : ""; if (needReason && !reason) return alert("Please give a reason.");
+      fin({ reason, pw: isPOSMgr() ? "" : p.q("#ap_p").value });
+    };
+  });
+}
+
+async function loadPOS() {
+  const q = (t, f) => { let x = sb.from(t).select("*"); return f ? f(x) : x; };
+  const [t, c, i, v, x, o, sh, st] = await Promise.all([
+    q("pos_tables"), q("pos_categories"), q("pos_items"), q("pos_variants"), q("pos_extras"),
+    q("pos_orders", (x) => x.eq("status", "open")), q("pos_shifts", (x) => x.eq("user_id", S.me.id).is("closed_at", null)), q("settings"),
+  ]);
+  P.tables = (t.data || []).sort(natural); P.cats = (c.data || []).sort((a, b) => a.sort - b.sort || natural(a, b)); P.items = (i.data || []).sort((a, b) => a.sort - b.sort || natural(a, b));
+  P.vars = (v.data || []).sort((a, b) => a.sort - b.sort || num(a.price) - num(b.price)); P.extras = x.data || []; P.orders = o.data || []; P.shift = (sh.data || [])[0] || null;
+  const cfg = Object.fromEntries((st.data || []).map((r) => [r.key, r.value]));
+  P.cfg = { pct: num(cfg.pos_service_pct), rs: cfg.pos_service_room_service === true || cfg.pos_service_room_service === "true", header: typeof cfg.pos_receipt_header === "string" ? cfg.pos_receipt_header : "Restaurant" };
+  const ids = P.orders.map((r) => r.id);
+  P.oitems = ids.length ? (await sb.from("pos_order_items").select("*").in("order_id", ids).neq("status", "void")).data || [] : [];
+  if (isPOSMgr()) { P.ings = ((await sb.from("ingredients").select("*")).data || []).sort(natural); P.rec = {}; ((await sb.from("recipes").select("variant_id")).data || []).forEach((r) => (P.rec[r.variant_id] = (P.rec[r.variant_id] || 0) + 1)); }
+}
+
+async function renderPOS() {
+  await loadPOS();
+  if (P.order) return renderOrder();
+  const bytable = Object.fromEntries(P.orders.filter((o) => o.table_id).map((o) => [o.table_id, o]));
+  const tot = (o) => ordTotal(o, P.oitems.filter((i) => i.order_id === o.id));
+  const rsOrders = P.orders.filter((o) => o.kind === "room_service");
+  $("#main").innerHTML = `<div class="bar"><b>Restaurant</b><span class="sp"></span>
+    ${P.shift ? `<span class="muted">Shift open since ${new Date(P.shift.opened_at).toLocaleTimeString()} - float ${fx(num(P.shift.opening_float))}</span><button onclick="closeShift()">Close shift</button>` : `<span style="color:var(--bad)">No shift open: you can take orders, but open a shift before taking payment.</span><button class="hot" onclick="openShift()">Open shift</button>`}
+    <button class="hot" onclick="newRoomService()">+ Room service</button></div>
+    <div class="tgrid">${P.tables.filter((t) => t.active).map((t) => { const o = bytable[t.id]; return `<button class="tbtn ${o ? "busy" : ""}" onclick="openTable(${t.id})"><b>${esc(t.name)}</b><br><span class="muted">${o ? fx(tot(o)) + " EGP" : esc(t.area || "free")}</span></button>`; }).join("") || '<p class="muted">No tables yet. A manager adds them in Restaurant setup.</p>'}</div>
+    ${rsOrders.length ? `<div class="list"><h3>Open room service orders</h3>${rsOrders.map((o) => `<div class="r" onclick="openOrder(${o.id})"><b>${esc(o.note || "Room service")}</b><span class="sp"></span>${fx(tot(o))} EGP</div>`).join("")}</div>` : ""}`;
+}
+window.openShift = async () => {
+  const v = prompt("Cash float in the till right now (EGP)?", "0"); if (v === null) return;
+  const { error } = await sb.from("pos_shifts").insert({ opening_float: num(v) }); error ? alert(error.message) : renderPOS();
+};
+window.closeShift = async () => {
+  if (P.orders.length && !confirm(P.orders.length + " order(s) are still open. Close the shift anyway?")) return;
+  const v = prompt("Count the cash in the till (EGP) and type the total:"); if (v === null || v === "") return;
+  const { data: ex, error } = await sb.rpc("pos_close_shift", { sid: P.shift.id, cnt: num(v) }); if (error) return alert(error.message);
+  const pays = (await sb.from("pos_payments").select("*").eq("shift_id", P.shift.id)).data || []; const by = {};
+  pays.forEach((p) => { const k = p.method + " " + p.currency; by[k] = (by[k] || 0) + num(p.amount); });
+  const diff = num(v) - num(ex);
+  popup(`<h3 style="margin-top:0">Shift closed</h3><table style="width:100%"><tr><td>Expected cash (float + EGP cash sales)</td><td align="right">${fx(num(ex))}</td></tr><tr><td>Counted</td><td align="right">${fx(num(v))}</td></tr>
+    <tr><td><b>${diff === 0 ? "Exact" : diff > 0 ? "Over" : "Short"}</b></td><td align="right"><b>${fx(diff)}</b></td></tr></table>
+    <h4>Taken this shift</h4>${Object.entries(by).map(([k, a]) => `<div>${esc(k)}: ${fx(a)}</div>`).join("") || '<span class="muted">No payments</span>'}
+    <div class="act"><button class="hot" onclick="this.closest('dialog').close()">OK</button></div>`);
+  renderPOS();
+};
+window.openTable = async (tid) => {
+  const o = P.orders.find((x) => x.table_id === tid); if (o) return openOrder(o.id);
+  const { data, error } = await sb.from("pos_orders").insert({ kind: "dine_in", table_id: tid }).select().single(); if (error) return alert(error.message);
+  openOrder(data.id);
+};
+window.newRoomService = async () => {
+  const { data, error } = await sb.rpc("pos_in_house_rooms"); if (error) return alert(error.message);
+  if (!data.length) return alert("No guests are in house right now.");
+  const p = popup(`<h3 style="margin-top:0">Room service: which room?</h3><select id="rs_r" style="width:100%">${data.map((r) => `<option value="${r.reservation_id}">Room ${esc(r.room_number)} - ${esc(r.guest_name)}</option>`).join("")}</select>
+    <div class="act"><button class="hot" id="rs_ok">Start order</button><button onclick="this.closest('dialog').close()">Cancel</button></div>`);
+  p.q("#rs_ok").onclick = async () => {
+    const id = +p.q("#rs_r").value, lbl = p.q("#rs_r").selectedOptions[0].textContent; p.close();
+    const r = await sb.from("pos_orders").insert({ kind: "room_service", reservation_id: id, note: lbl }).select().single(); if (r.error) return alert(r.error.message);
+    openOrder(r.data.id);
+  };
+};
+window.openOrder = async (id) => { P.order = P.orders.find((o) => o.id === id) || (await sb.from("pos_orders").select("*").eq("id", id).single()).data; P.cat = null; renderPOS(); };
+window.backToTables = () => { P.order = null; renderPOS(); };
+
+async function refreshOrder() {
+  const [o, l, p] = await Promise.all([sb.from("pos_orders").select("*").eq("id", P.order.id).single(), sb.from("pos_order_items").select("*").eq("order_id", P.order.id).order("id"), sb.from("pos_payments").select("*").eq("order_id", P.order.id).order("id")]);
+  P.order = o.data; P.lines = l.data || []; P.pays = p.data || [];
+}
+async function renderOrder() {
+  await refreshOrder();
+  const o = P.order; if (!o || o.status !== "open") { P.order = null; return renderPOS(); }
+  const tname = o.kind === "dine_in" ? (P.tables.find((t) => t.id === o.table_id) || {}).name : o.note;
+  const cats = P.cats.filter((c) => c.active); if (!P.cat || !cats.find((c) => c.id === P.cat)) P.cat = cats[0] && cats[0].id;
+  const live = P.lines.filter((i) => i.status !== "void"), sub = ordSub(live), total = ordTotal(o, live);
+  const svc = Math.round(Math.max(sub - num(o.discount), 0) * num(o.service_pct)) / 100;
+  const hasNew = live.some((i) => i.status === "new");
+  const menu = P.items.filter((i) => i.active && i.category_id === P.cat).map((i) => { const vs = P.vars.filter((v) => v.item_id === i.id && v.active); if (!vs.length) return "";
+    return `<button class="mbtn" onclick="pickItem(${i.id})">${esc(i.name)}${i.name_ar ? `<br><span class="muted" dir="rtl">${esc(i.name_ar)}</span>` : ""}<br><span class="muted">${vs.length > 1 ? "from " : ""}${fx(Math.min(...vs.map((v) => num(v.price))))}</span></button>`; }).join("");
+  $("#main").innerHTML = `<div class="bar"><button onclick="backToTables()">&larr; Tables</button><b>${esc(tname || "Order")}</b><span class="muted">order #${o.id}</span><span class="sp"></span>
+    <button onclick="printBill(false)">Print bill</button><button class="bad" onclick="cancelOrder()">Cancel order</button></div>
+    <div class="pos2"><div><div class="bar">${cats.map((c) => `<button class="tab ${c.id === P.cat ? "on" : ""}" onclick="P.cat=${c.id};renderOrder()">${esc(c.name)}</button>`).join("") || '<span class="muted">No menu yet. A manager sets it up in Restaurant setup.</span>'}</div><div class="mgrid">${menu}</div></div>
+    <div class="list ticket"><h3>Order</h3>${live.map((i) => `<div class="tl ${i.status}"><div style="flex:1"><b>${i.qty}&times; ${esc(i.item_name)}</b> <span class="muted">${i.variant_name !== "Regular" ? esc(i.variant_name) : ""}</span>
+      ${(i.extras || []).map((e) => `<div class="muted">+ ${esc(e.name)}${num(e.price) ? " " + fx(num(e.price)) : ""}</div>`).join("")}${i.note ? `<div class="muted">"${esc(i.note)}"</div>` : ""}${i.comp ? `<div style="color:var(--bad)">COMP</div>` : ""}
+      <span class="chip ${i.status}">${i.status === "new" ? "not sent" : "sent"}</span></div><div style="text-align:right">${fx(lineAmt(i))}<br>
+      ${i.status === "new" ? `<button onclick="qtyLine(${i.id},${i.qty - 1})">-</button><button onclick="qtyLine(${i.id},${i.qty + 1})">+</button><button class="bad" onclick="removeLine(${i.id})">x</button>`
+        : `<button onclick="voidLine(${i.id})">Void</button>${i.comp ? "" : `<button onclick="compLine(${i.id})">Comp</button>`}`}</div></div>`).join("") || '<p class="muted" style="padding:10px">Tap items to add them.</p>'}
+      <div class="tot"><div>Subtotal <span>${fx(sub)}</span></div>${num(o.discount) ? `<div>Discount (${esc(o.discount_reason || "")}) <span>-${fx(num(o.discount))}</span></div>` : ""}${num(o.service_pct) ? `<div>Service ${num(o.service_pct)}% <span>${fx(svc)}</span></div>` : ""}<div class="grand">Total <span>${fx(total)} EGP</span></div></div>
+      <div class="bar" style="padding:10px">${hasNew ? `<button class="hot" onclick="sendItems()">Send to kitchen</button>` : ""}<button onclick="discountOrder()">Discount</button><button class="hot" onclick="payOrder()" ${live.length ? "" : "disabled"}>Pay</button><button onclick="roomCharge()" ${live.length ? "" : "disabled"}>Charge to room</button></div></div></div>`;
+}
+window.pickItem = (id) => {
+  const it = P.items.find((x) => x.id === id), vs = P.vars.filter((v) => v.item_id === id && v.active), ex = P.extras.filter((e) => e.active && (!e.category_id || e.category_id === it.category_id));
+  if (vs.length === 1 && !ex.length) return addLine(vs[0].id, 1, [], "");
+  const p = popup(`<h3 style="margin-top:0">${esc(it.name)}</h3>${vs.length > 1 ? vs.map((v, i) => `<label style="display:block;margin:6px 0"><input type="radio" name="pv" value="${v.id}" ${i === 0 ? "checked" : ""}> ${esc(v.name)} - ${fx(num(v.price))}</label>`).join("") : `<input type="radio" name="pv" value="${vs[0].id}" checked hidden>`}
+    ${ex.length ? `<h4>Extras</h4>${ex.map((e) => `<label style="display:block;margin:4px 0"><input type="checkbox" class="pe" value="${e.id}"> ${esc(e.name)}${num(e.price) ? " +" + fx(num(e.price)) : ""}</label>`).join("")}` : ""}
+    <label class="muted">Note (no sugar, well done...)<input id="pn" style="width:100%"></label><label class="muted">Quantity<input id="pq" type="number" min="1" value="1" style="width:90px"></label>
+    <div class="act"><button class="hot" id="pok">Add</button><button onclick="this.closest('dialog').close()">Cancel</button></div>`);
+  p.q("#pok").onclick = () => { const v = +p.q('input[name="pv"]:checked').value, e = [...p.el.querySelectorAll(".pe:checked")].map((x) => +x.value); const q = Math.max(1, Math.floor(num(p.q("#pq").value))), n = p.q("#pn").value.trim(); p.close(); addLine(v, q, e, n); };
+};
+async function addLine(variant_id, qty, extra_ids, note) {
+  const { error } = await sb.from("pos_order_items").insert({ order_id: P.order.id, variant_id, qty, extra_ids, note: note || null }); error ? alert(error.message) : renderOrder();
+}
+window.qtyLine = async (id, q) => { if (q < 1) return removeLine(id); const { error } = await sb.from("pos_order_items").update({ qty: q }).eq("id", id); error ? alert(error.message) : renderOrder(); };
+window.removeLine = async (id) => { const { error } = await sb.rpc("pos_void_item", { item: id, reason: "removed before sending", pw: "" }); error ? alert(error.message) : renderOrder(); };
+window.sendItems = async () => { const { error } = await sb.from("pos_order_items").update({ status: "sent" }).eq("order_id", P.order.id).eq("status", "new"); if (error) return alert(error.message); printKitchen(); renderOrder(); };
+window.voidLine = async (id) => {
+  const a = await approval("Void a sent item"); if (!a) return;
+  const { data, error } = await sb.rpc("pos_void_item", { item: id, reason: a.reason, pw: a.pw }); if (error) return alert(error.message);
+  if (data === "wrong_password") return alert("Wrong manager password."); renderOrder();
+};
+window.compLine = async (id) => {
+  const a = await approval("Comp (free of charge) this item"); if (!a) return;
+  const { data, error } = await sb.rpc("pos_comp_item", { item: id, reason: a.reason, pw: a.pw }); if (error) return alert(error.message);
+  if (data === "wrong_password") return alert("Wrong manager password."); renderOrder();
+};
+window.discountOrder = async () => {
+  const v = prompt("Discount amount in EGP (0 removes it):", String(num(P.order.discount))); if (v === null) return;
+  const a = await approval("Discount of " + fx(num(v)) + " EGP"); if (!a) return;
+  const { data, error } = await sb.rpc("pos_discount", { oid: P.order.id, amt: num(v), reason: a.reason, pw: a.pw }); if (error) return alert(error.message);
+  if (data === "wrong_password") return alert("Wrong manager password."); renderOrder();
+};
+window.cancelOrder = async () => {
+  if (!confirm("Cancel this whole order?")) return; let pw = "";
+  if (P.lines.some((i) => i.status === "sent") && !isPOSMgr()) { const a = await approval("Cancel an order with sent items", false); if (!a) return; pw = a.pw; }
+  const { data, error } = await sb.rpc("pos_cancel_order", { oid: P.order.id, pw }); if (error) return alert(error.message);
+  if (data === "wrong_password") return alert("Wrong manager password."); P.order = null; renderPOS();
+};
+window.roomCharge = async () => {
+  const { data, error } = await sb.rpc("pos_in_house_rooms"); if (error) return alert(error.message);
+  if (!data.length) return alert("No guests are in house right now.");
+  const p = popup(`<h3 style="margin-top:0">Charge ${fx(ordTotal(P.order, P.lines.filter((i) => i.status !== "void")))} EGP to which room?</h3><select id="rc_r" style="width:100%">${data.map((r) => `<option value="${r.reservation_id}" ${r.reservation_id === P.order.reservation_id ? "selected" : ""}>Room ${esc(r.room_number)} - ${esc(r.guest_name)}</option>`).join("")}</select>
+    <p class="muted">It is added to the guest's bill and settled when they check out.</p><div class="act"><button class="hot" id="rc_ok">Charge to room</button><button onclick="this.closest('dialog').close()">Cancel</button></div>`);
+  p.q("#rc_ok").onclick = async () => {
+    const res = +p.q("#rc_r").value; p.close(); await printBill(true);
+    const r = await sb.rpc("pos_charge_to_room", { oid: P.order.id, res }); if (r.error) return alert(r.error.message);
+    P.order = null; renderPOS();
+  };
+};
+window.payOrder = async () => {
+  await refreshOrder(); const o = P.order, live = P.lines.filter((i) => i.status !== "void"), total = ordTotal(o, live), paid = ordPaid(P.pays), left = Math.round((total - paid) * 100) / 100;
+  const cur = ["EGP", "USD", "EUR"].filter((c) => S.R[c]);
+  const p = popup(`<h3 style="margin-top:0">Pay - total ${fx(total)} EGP</h3>
+    ${P.pays.map((x) => `<div class="muted">${esc(x.method)} ${fx(num(x.amount))} ${x.currency} (${fx(num(x.amount) * num(x.rate_to_egp))} EGP)</div>`).join("")}
+    <div><b>${left > 0.5 ? "Still due: " + fx(left) + " EGP" : "Fully paid"}</b></div>
+    ${left > 0.5 ? `<div class="form" style="margin-top:8px"><label>Method<select id="py_m"><option value="cash">Cash</option><option value="visa">Card</option><option value="bank_transfer">Bank transfer</option><option value="wallet">Wallet</option></select></label>
+      <label>Currency<select id="py_c">${cur.map((c) => `<option>${c}</option>`).join("")}</select></label>
+      <label class="full">Amount applied to the bill<input id="py_a" type="number" step="0.01" value="${left}"></label><div class="full muted" id="py_e"></div></div><button class="hot" id="py_add">Add payment</button>` : `<button class="hot" id="py_close">Close order and print receipt</button>`}
+    <div class="act"><button onclick="this.closest('dialog').close()">Back</button></div>`);
+  if (left > 0.5) {
+    const upd = () => { const c = p.q("#py_c").value, r = S.R[c]; p.q("#py_e").textContent = c === "EGP" ? "" : `Rate ${fx(r)} EGP. ${fx(left / r)} ${c} covers the rest.`; };
+    p.q("#py_c").onchange = () => { const c = p.q("#py_c").value; p.q("#py_a").value = c === "EGP" ? left : (left / S.R[c]).toFixed(2); upd(); };
+    p.q("#py_add").onclick = async () => { const a = num(p.q("#py_a").value); if (a <= 0) return alert("Enter an amount."); const { error } = await sb.from("pos_payments").insert({ order_id: o.id, method: p.q("#py_m").value, amount: a, currency: p.q("#py_c").value }); if (error) return alert(error.message); p.close(); payOrder(); };
+  } else p.q("#py_close").onclick = async () => {
+    const { error } = await sb.rpc("pos_close_order", { oid: o.id }); if (error) return alert(error.message); p.close();
+    await refreshOrder0(o.id); P.order = null; renderPOS();
+  };
+};
+async function refreshOrder0(id) { const [l, pp] = await Promise.all([sb.from("pos_order_items").select("*").eq("order_id", id).order("id"), sb.from("pos_payments").select("*").eq("order_id", id)]); const o = (await sb.from("pos_orders").select("*").eq("id", id).single()).data; printReceiptHtml(o, l.data || [], pp.data || [], true); }
+window.printBill = async (quiet) => { await refreshOrder(); printReceiptHtml(P.order, P.lines, P.pays, false); };
+function printKitchen() {
+  const sentNow = P.lines.filter((i) => i.status === "new"); if (!sentNow.length) return;
+  const w = window.open("", "_blank", "width=340,height=500"); if (!w) return;
+  w.document.write(`<html><head><meta charset="utf-8"><style>@page{size:80mm auto;margin:3mm}body{font:14px monospace;width:72mm}</style></head><body><b>KITCHEN #${P.order.id}</b><br>${new Date().toLocaleString()}<hr>${sentNow.map((i) => `<div><b>${i.qty} x ${esc(i.item_name)}</b> ${esc(i.variant_name === "Regular" ? "" : i.variant_name)}${(i.extras || []).map((e) => "<br>+ " + esc(e.name)).join("")}${i.note ? "<br>** " + esc(i.note) : ""}</div>`).join("")}</body></html>`);
+  w.document.close(); w.focus(); w.print();
+}
+function printReceiptHtml(o, lines, pays, final) {
+  const live = lines.filter((i) => i.status !== "void"), sub = ordSub(live), total = ordTotal(o, live), svc = Math.round(Math.max(sub - num(o.discount), 0) * num(o.service_pct)) / 100;
+  const tname = o.kind === "dine_in" ? (P.tables.find((t) => t.id === o.table_id) || {}).name : o.note;
+  const w = window.open("", "_blank", "width=360,height=700"); if (!w) return alert("Allow pop-ups to print the receipt.");
+  const row = (a, b, bold) => `<tr style="${bold ? "font-weight:bold;font-size:15px" : ""}"><td>${a}</td><td style="text-align:right;white-space:nowrap">${b}</td></tr>`;
+  w.document.write(`<html><head><meta charset="utf-8"><style>@page{size:80mm auto;margin:3mm}body{font:13px Arial,sans-serif;width:72mm;margin:0}table{width:100%;border-collapse:collapse}td{padding:2px 0;vertical-align:top}.c{text-align:center}hr{border:0;border-top:1px dashed #000}.ar{direction:rtl;font-size:12px}</style></head><body>
+    <div class="c"><b style="font-size:16px">${esc(P.cfg.header)}</b><br>${new Date().toLocaleString()}<br>${final ? "Receipt / إيصال" : "Bill / فاتورة"} #${o.id}<br>${esc(tname || "")}</div><hr><table>
+    ${live.map((i) => row(`${i.qty} x ${esc(i.item_name)}${i.variant_name !== "Regular" ? " (" + esc(i.variant_name) + ")" : ""}${i.item_name_ar ? `<div class="ar">${esc(i.item_name_ar)}</div>` : ""}${(i.extras || []).map((e) => `<div style="font-size:11px">+ ${esc(e.name)}</div>`).join("")}${i.comp ? "<div>(comp / مجاني)</div>" : ""}`, fx(lineAmt(i)))).join("")}</table><hr><table>
+    ${row("Subtotal / المجموع", fx(sub))}${num(o.discount) ? row("Discount / خصم", "-" + fx(num(o.discount))) : ""}${num(o.service_pct) ? row(`Service ${num(o.service_pct)}% / خدمة`, fx(svc)) : ""}${row("TOTAL / الإجمالي (EGP)", fx(total), true)}</table>
+    ${final ? `<hr><table>${pays.map((x) => row(esc(x.method) + " " + x.currency, fx(num(x.amount)))).join("")}</table>` : ""}
+    <hr><div class="c">Thank you / شكراً لزيارتكم</div></body></html>`);
+  w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
+}
+
+// ======================= Restaurant setup (manager and admin) =======================
+S.rsetup = S.rsetup || {};
+async function renderRSetup() {
+  await loadPOS(); const ing = P.ings;
+  const inp = (id, v, ex = "") => `<input id="${id}" value="${esc(v ?? "")}" ${ex}>`;
+  const chk = (id, v) => `<input type="checkbox" id="${id}" ${v ? "checked" : ""}>`;
+  const catSel = (id, v, any) => `<select id="${id}">${any ? `<option value="">All categories</option>` : ""}${P.cats.map((c) => `<option value="${c.id}" ${c.id === v ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>`;
+  const itemBlock = (i) => { const vs = P.vars.filter((v) => v.item_id === i.id); return `<div style="border-top:1px solid var(--line);padding:8px 0"><div class="bar" style="margin:0">
+      ${inp("in" + i.id, i.name, 'placeholder="Name"')}${inp("ia" + i.id, i.name_ar, 'placeholder="Arabic name" dir="rtl"')}${catSel("ic" + i.id, i.category_id)}<label>${chk("iv" + i.id, i.active)} on menu</label>
+      <button onclick="saveItem(${i.id})">Save</button><button class="bad" onclick="delItem(${i.id})">Delete</button></div>
+      ${vs.map((v) => `<div class="bar" style="margin:4px 0 0 24px">${inp("vn" + v.id, v.name, 'style="width:130px"')}<input id="vp${v.id}" type="number" step="0.01" min="0" value="${v.price}" style="width:90px"> EGP<label>${chk("vv" + v.id, v.active)} on</label>
+        <button onclick="saveVar(${v.id})">Save</button><button onclick="editRecipe(${v.id})">Recipe${recipeCount(v.id)}</button><button class="bad" onclick="delVar(${v.id})">x</button></div>`).join("")}
+      <div class="bar" style="margin:4px 0 0 24px"><input id="nvn${i.id}" placeholder="Size / variant (Small, Large...)" style="width:200px"><input id="nvp${i.id}" type="number" step="0.01" min="0" placeholder="Price" style="width:90px"><button onclick="addVar(${i.id})">Add size</button></div></div>`; };
+  $("#main").innerHTML = `<p class="muted">Everything the restaurant needs is set here. Changing a price affects new orders only; orders already taken keep the price they were taken at.</p>
+    <div class="list"><h3>Service and receipts</h3><div class="bar" style="padding:10px"><label>Service charge % <input id="cs_pct" type="number" step="0.5" min="0" value="${P.cfg.pct}" style="width:80px"></label>
+      <label>${chk("cs_rs", P.cfg.rs)} also on room service</label><label>Receipt title <input id="cs_h" value="${esc(P.cfg.header)}"></label><button class="hot" onclick="saveCfg()">Save</button></div></div>
+    <div class="list"><h3>Tables</h3><div style="padding:10px">${P.tables.map((t) => `<div class="bar" style="margin:0 0 6px">${inp("tb" + t.id, t.name)}${inp("ta" + t.id, t.area, 'placeholder="Area (indoor, terrace)"')}<label>${chk("tc" + t.id, t.active)} active</label><button onclick="saveTable(${t.id})">Save</button><button class="bad" onclick="delRowP('pos_tables',${t.id})">Delete</button></div>`).join("")}
+      <div class="bar"><input id="nt_n" placeholder="New table name"><input id="nt_a" placeholder="Area"><button class="hot" onclick="addTable()">Add table</button><span class="sp"></span><input id="nt_k" type="number" min="1" placeholder="How many" style="width:100px"><button onclick="addTables()">Add tables 1..N</button></div></div></div>
+    <div class="list"><h3>Menu categories</h3><div style="padding:10px">${P.cats.map((c) => `<div class="bar" style="margin:0 0 6px">${inp("cn" + c.id, c.name)}${inp("ca" + c.id, c.name_ar, 'placeholder="Arabic" dir="rtl"')}<input id="cso${c.id}" type="number" value="${c.sort}" style="width:70px" title="Order"><label>${chk("cv" + c.id, c.active)} active</label><button onclick="saveCat(${c.id})">Save</button><button class="bad" onclick="delRowP('pos_categories',${c.id})">Delete</button></div>`).join("")}
+      <div class="bar"><input id="nc_n" placeholder="New category (Hot drinks, Meals...)"><input id="nc_a" placeholder="Arabic" dir="rtl"><button class="hot" onclick="addCat()">Add category</button></div></div></div>
+    <div class="list"><h3>Menu items, sizes and prices</h3><div style="padding:10px">${P.cats.map((c) => `<h4 style="margin:10px 0 0">${esc(c.name)}</h4>${P.items.filter((i) => i.category_id === c.id).map(itemBlock).join("") || '<span class="muted">No items</span>'}`).join("") || '<span class="muted">Add a category first.</span>'}
+      ${P.cats.length ? `<h4>Add item</h4><div class="bar">${catSel("ni_c", null)}<input id="ni_n" placeholder="Item name"><input id="ni_a" placeholder="Arabic name" dir="rtl"><input id="ni_p" type="number" step="0.01" min="0" placeholder="Price" style="width:90px"><button class="hot" onclick="addItem()">Add item</button></div><p class="muted">After adding, use "Add size" for more sizes (Small, Large) and "Recipe" to link ingredients so stock goes down when it sells.</p>` : ""}</div></div>
+    <div class="list"><h3>Extras and add-ons</h3><div style="padding:10px">${P.extras.map((e) => `<div class="bar" style="margin:0 0 6px">${inp("en" + e.id, e.name)}${inp("ea" + e.id, e.name_ar, 'placeholder="Arabic" dir="rtl"')}<input id="ep${e.id}" type="number" step="0.01" min="0" value="${e.price}" style="width:80px">${catSel("ec" + e.id, e.category_id, true)}<label>${chk("ev" + e.id, e.active)} on</label><button onclick="saveExtra(${e.id})">Save</button><button class="bad" onclick="delRowP('pos_extras',${e.id})">Delete</button></div>`).join("")}
+      <div class="bar"><input id="ne_n" placeholder="Extra (extra shot, no sugar, cheese...)"><input id="ne_a" placeholder="Arabic" dir="rtl"><input id="ne_p" type="number" step="0.01" min="0" placeholder="Price" style="width:80px"><button class="hot" onclick="addExtra()">Add extra</button></div></div></div>
+    <div class="list"><h3>Ingredients (for stock and recipes)</h3><div style="padding:10px;overflow:auto">${ing.map((g) => `<div class="bar" style="margin:0 0 6px">${inp("gn" + g.id, g.name)}<input id="gu${g.id}" value="${esc(g.unit)}" style="width:70px" title="Unit"><input id="gr${g.id}" type="number" step="0.001" value="${g.reorder_level}" style="width:90px" title="Reorder level"><input id="gc${g.id}" type="number" step="0.0001" value="${g.cost_per_unit}" style="width:90px" title="Cost per unit"><label>${chk("gv" + g.id, g.active)} active</label><button onclick="saveIng(${g.id})">Save</button><button class="bad" onclick="delRowP('ingredients',${g.id})">Delete</button></div>`).join("")}
+      <div class="bar"><input id="ng_n" placeholder="Ingredient (coffee beans, milk...)"><input id="ng_u" placeholder="Unit (kg, l, pc)" style="width:90px"><input id="ng_r" type="number" step="0.001" placeholder="Reorder at" style="width:100px"><input id="ng_c" type="number" step="0.0001" placeholder="Cost / unit" style="width:100px"><button class="hot" onclick="addIng()">Add ingredient</button></div>
+      <p class="muted">Columns: name, unit, reorder level (low-stock alert), cost per unit. Cost updates itself from each purchase you record.</p></div></div>`;
+}
+const recipeRows = {}; const recipeCount = (vid) => (P.rec && P.rec[vid]) ? ` (${P.rec[vid]})` : "";
+const doneP = (r) => { if (r.error) alert(/foreign key|violates/i.test(r.error.message) ? "It is used by orders or stock, so it can't be deleted. Untick it instead." : r.error.message); else renderRSetup(); };
+const g$ = (id) => document.getElementById(id);
+window.saveCfg = async () => { const rows = [{ key: "pos_service_pct", value: num(g$("cs_pct").value) }, { key: "pos_service_room_service", value: g$("cs_rs").checked }, { key: "pos_receipt_header", value: g$("cs_h").value }]; doneP(await sb.from("settings").upsert(rows)); };
+window.delRowP = async (t, id) => { if (!confirm("Delete this permanently?")) return; doneP(await sb.from(t).delete().eq("id", id)); };
+window.addTable = async () => { const n = g$("nt_n").value.trim(); if (!n) return; doneP(await sb.from("pos_tables").insert({ name: n, area: g$("nt_a").value.trim() || null })); };
+window.addTables = async () => { const k = Math.floor(num(g$("nt_k").value)); if (k < 1) return; const have = new Set(P.tables.map((t) => t.name)); const rows = []; for (let i = 1; i <= k; i++) if (!have.has("Table " + i)) rows.push({ name: "Table " + i }); if (rows.length) doneP(await sb.from("pos_tables").insert(rows)); };
+window.saveTable = async (id) => doneP(await sb.from("pos_tables").update({ name: g$("tb" + id).value.trim(), area: g$("ta" + id).value.trim() || null, active: g$("tc" + id).checked }).eq("id", id));
+window.addCat = async () => { const n = g$("nc_n").value.trim(); if (!n) return; doneP(await sb.from("pos_categories").insert({ name: n, name_ar: g$("nc_a").value.trim() || null, sort: P.cats.length })); };
+window.saveCat = async (id) => doneP(await sb.from("pos_categories").update({ name: g$("cn" + id).value.trim(), name_ar: g$("ca" + id).value.trim() || null, sort: Math.floor(num(g$("cso" + id).value)), active: g$("cv" + id).checked }).eq("id", id));
+window.addItem = async () => {
+  const n = g$("ni_n").value.trim(); if (!n) return alert("Item name?"); const price = g$("ni_p").value; if (price === "") return alert("Price?");
+  const r = await sb.from("pos_items").insert({ category_id: +g$("ni_c").value, name: n, name_ar: g$("ni_a").value.trim() || null }).select().single(); if (r.error) return alert(r.error.message);
+  doneP(await sb.from("pos_variants").insert({ item_id: r.data.id, name: "Regular", price: num(price) }));
+};
+window.saveItem = async (id) => doneP(await sb.from("pos_items").update({ name: g$("in" + id).value.trim(), name_ar: g$("ia" + id).value.trim() || null, category_id: +g$("ic" + id).value, active: g$("iv" + id).checked }).eq("id", id));
+window.delItem = async (id) => { if (!confirm("Delete this item and its sizes?")) return; doneP(await sb.from("pos_items").delete().eq("id", id)); };
+window.addVar = async (id) => { const n = g$("nvn" + id).value.trim(), p = g$("nvp" + id).value; if (!n || p === "") return alert("Give the size name and price."); doneP(await sb.from("pos_variants").insert({ item_id: id, name: n, price: num(p) })); };
+window.saveVar = async (id) => doneP(await sb.from("pos_variants").update({ name: g$("vn" + id).value.trim() || "Regular", price: num(g$("vp" + id).value), active: g$("vv" + id).checked }).eq("id", id));
+window.delVar = async (id) => { if (!confirm("Delete this size?")) return; doneP(await sb.from("pos_variants").delete().eq("id", id)); };
+window.addExtra = async () => { const n = g$("ne_n").value.trim(); if (!n) return; doneP(await sb.from("pos_extras").insert({ name: n, name_ar: g$("ne_a").value.trim() || null, price: num(g$("ne_p").value) })); };
+window.saveExtra = async (id) => doneP(await sb.from("pos_extras").update({ name: g$("en" + id).value.trim(), name_ar: g$("ea" + id).value.trim() || null, price: num(g$("ep" + id).value), category_id: g$("ec" + id).value ? +g$("ec" + id).value : null, active: g$("ev" + id).checked }).eq("id", id));
+window.addIng = async () => { const n = g$("ng_n").value.trim(); if (!n) return; doneP(await sb.from("ingredients").insert({ name: n, unit: g$("ng_u").value.trim() || "kg", reorder_level: num(g$("ng_r").value), cost_per_unit: num(g$("ng_c").value) })); };
+window.saveIng = async (id) => doneP(await sb.from("ingredients").update({ name: g$("gn" + id).value.trim(), unit: g$("gu" + id).value.trim() || "kg", reorder_level: num(g$("gr" + id).value), cost_per_unit: num(g$("gc" + id).value), active: g$("gv" + id).checked }).eq("id", id));
+window.editRecipe = async (vid) => {
+  const cur = (await sb.from("recipes").select("*").eq("variant_id", vid)).data || []; const v = P.vars.find((x) => x.id === vid), it = P.items.find((x) => x.id === v.item_id);
+  const ings = P.ings.filter((g) => g.active);
+  const rowH = (iid, q) => `<div class="bar rr" style="margin:4px 0"><select class="ri">${ings.map((g) => `<option value="${g.id}" ${g.id === iid ? "selected" : ""}>${esc(g.name)} (${esc(g.unit)})</option>`).join("")}</select><input class="rq" type="number" step="0.0001" min="0" value="${q ?? ""}" placeholder="Qty" style="width:100px"><button onclick="this.parentNode.remove()">x</button></div>`;
+  if (!ings.length) return alert("Add ingredients first (below on this page).");
+  const p = popup(`<h3 style="margin-top:0">Recipe: ${esc(it.name)} - ${esc(v.name)}</h3><p class="muted">How much of each ingredient one portion uses (in the ingredient's unit).</p><div id="rrows">${cur.map((r) => rowH(r.ingredient_id, r.qty)).join("")}</div>
+    <button id="rradd">+ Ingredient</button><div class="act"><button class="hot" id="rrsave">Save recipe</button><button onclick="this.closest('dialog').close()">Cancel</button></div>`, true);
+  p.q("#rradd").onclick = () => p.q("#rrows").insertAdjacentHTML("beforeend", rowH(ings[0].id, ""));
+  p.q("#rrsave").onclick = async () => {
+    const m = {}; p.el.querySelectorAll(".rr").forEach((r) => { const q = num(r.querySelector(".rq").value); if (q > 0) m[r.querySelector(".ri").value] = q; });
+    const d = await sb.from("recipes").delete().eq("variant_id", vid); if (d.error) return alert(d.error.message);
+    const rows = Object.entries(m).map(([i, q]) => ({ variant_id: vid, ingredient_id: +i, qty: q })); if (rows.length) { const r = await sb.from("recipes").insert(rows); if (r.error) return alert(r.error.message); }
+    p.close(); alert("Recipe saved.");
+  };
+};
+
+// ======================= Stock (manager and admin) =======================
+async function renderStock() {
+  await loadPOS(); const v = P.stkView;
+  const tabs = [["levels", "Stock levels"], ["purchase", "Record purchase"], ["waste", "Waste"], ["count", "Stock count"], ["cost", "Food cost per dish"]];
+  const nav = `<div class="bar">${tabs.map(([k, n]) => `<button class="tab ${v === k ? "on" : ""}" onclick="P.stkView='${k}';renderStock()">${n}</button>`).join("")}</div>`;
+  const lv = (await sb.from("stock_levels").select("*").order("name")).data || []; let body = "";
+  const opts = P.ings.filter((g) => g.active).map((g) => `<option value="${g.id}">${esc(g.name)} (${esc(g.unit)})</option>`).join("");
+  if (v === "levels") {
+    body = tbl("stock_levels", ["Ingredient", "Unit", "On hand", "Reorder at", "Cost / unit", "Value EGP", "Status"], lv.filter((x) => x.active).map((x) => [x.name, x.unit, num(x.on_hand).toFixed(3), x.reorder_level, num(x.cost_per_unit).toFixed(2), fx(num(x.on_hand) * num(x.cost_per_unit)), num(x.on_hand) <= num(x.reorder_level) ? "LOW - reorder" : "ok"]),
+      ["Total value", "", "", "", "", fx(lv.filter((x) => x.active).reduce((a, x) => a + Math.max(0, num(x.on_hand)) * num(x.cost_per_unit), 0)), ""]);
+  } else if (v === "purchase") {
+    const rec = (await sb.from("pos_purchases").select("*").order("id", { ascending: false }).limit(30)).data || [];
+    body = `<div class="list"><h3>Record a supplier purchase</h3><div style="padding:10px"><div class="bar"><label>Date <input type="date" id="pu_d" value="${iso(new Date())}"></label><label>Supplier <input id="pu_s"></label><label>Paid by <select id="pu_m"><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="visa">Card</option><option value="wallet">Wallet</option></select></label></div>
+      <div id="pu_rows"></div><button onclick="addPuRow()">+ Line</button><div class="bar" style="margin-top:10px"><button class="hot" onclick="savePurchase()">Save purchase</button></div>
+      <p class="muted">Enter what you paid for each ingredient. Stock goes up, the ingredient's cost updates, and the payment is recorded as a stock purchase (cash out, but not a loss: food cost is counted when the stock is used).</p></div></div>` +
+      tbl("recent_purchases", ["Date", "Supplier", "Paid by", "Total EGP"], rec.map((r) => [r.purchase_date, r.supplier || "", r.method, fx(num(r.total_cost))]));
+    setTimeout(addPuRow, 0);
+  } else if (v === "waste") {
+    const mv = (await sb.from("stock_moves").select("*").in("reason", ["waste", "count"]).order("id", { ascending: false }).limit(50)).data || [], nmI = Object.fromEntries(P.ings.map((g) => [g.id, g.name]));
+    body = `<div class="list"><h3>Log waste or spoilage</h3><div class="bar" style="padding:10px"><select id="ws_i">${opts}</select><input id="ws_q" type="number" step="0.001" min="0" placeholder="Quantity" style="width:110px"><input id="ws_w" placeholder="Reason (dropped, expired...)"><button class="hot" onclick="saveWaste()">Log waste</button></div></div>` +
+      tbl("waste_and_count_log", ["When", "Ingredient", "Qty", "Cost EGP", "Type", "Note"], mv.map((m) => [new Date(m.created_at).toLocaleString(), nmI[m.ingredient_id] || "", num(m.qty), fx(num(m.qty) * num(m.unit_cost)), m.reason, m.note || ""]));
+  } else if (v === "count") {
+    body = `<div class="list"><h3>Stock count</h3><div style="padding:10px;overflow:auto"><p class="muted">Count what is physically on the shelf and type it in. Leave a line empty to skip it. Differences are posted as count adjustments and show as food cost.</p>
+      <table style="width:100%"><tr class="muted"><td>Ingredient</td><td>System says</td><td>Counted</td></tr>${lv.filter((x) => x.active).map((x) => `<tr><td>${esc(x.name)} (${esc(x.unit)})</td><td>${num(x.on_hand).toFixed(3)}</td><td><input class="ct" data-i="${x.id}" type="number" step="0.001" style="width:120px"></td></tr>`).join("")}</table>
+      <button class="hot" onclick="saveCount()" style="margin-top:10px">Post count</button></div></div>`;
+  } else {
+    const rec = (await sb.from("recipes").select("*")).data || [], cost = Object.fromEntries(P.ings.map((g) => [g.id, num(g.cost_per_unit)])); const rows = [];
+    for (const it of P.items) for (const vv of P.vars.filter((x) => x.item_id === it.id)) { const rs = rec.filter((r) => r.variant_id === vv.id); const c = rs.reduce((a, r) => a + num(r.qty) * (cost[r.ingredient_id] || 0), 0); rows.push([it.name + (vv.name !== "Regular" ? " - " + vv.name : ""), fx(num(vv.price)), rs.length ? fx(c) : "no recipe", rs.length ? fx(num(vv.price) - c) : "", rs.length && num(vv.price) ? pct(c, num(vv.price)) : ""]); }
+    body = tbl("food_cost_per_dish", ["Dish", "Price", "Ingredient cost", "Gross margin", "Food cost %"], rows);
+  }
+  $("#main").innerHTML = nav + body;
+}
+window.addPuRow = () => { const host = g$("pu_rows"); if (!host) return; const o = P.ings.filter((g) => g.active).map((g) => `<option value="${g.id}">${esc(g.name)} (${esc(g.unit)})</option>`).join("");
+  host.insertAdjacentHTML("beforeend", `<div class="bar pr" style="margin:4px 0"><select class="pi">${o}</select><input class="pq" type="number" step="0.001" min="0" placeholder="Quantity" style="width:110px"><input class="pc" type="number" step="0.01" min="0" placeholder="Total paid EGP" style="width:130px"><button onclick="this.parentNode.remove()">x</button></div>`); };
+window.savePurchase = async () => {
+  const lines = [...document.querySelectorAll(".pr")].map((r) => ({ ingredient_id: +r.querySelector(".pi").value, qty: num(r.querySelector(".pq").value), cost: num(r.querySelector(".pc").value) })).filter((l) => l.qty > 0);
+  if (!lines.length) return alert("Add at least one line with a quantity.");
+  const { error } = await sb.rpc("pos_record_purchase", { p_date: g$("pu_d").value, p_supplier: g$("pu_s").value.trim(), p_method: g$("pu_m").value, p_note: "", p_lines: lines }); error ? alert(error.message) : renderStock();
+};
+window.saveWaste = async () => { const q = num(g$("ws_q").value); if (q <= 0) return alert("Quantity?"); const { error } = await sb.rpc("pos_record_waste", { ing: +g$("ws_i").value, q, why: g$("ws_w").value.trim() || null }); error ? alert(error.message) : renderStock(); };
+window.saveCount = async () => {
+  const lines = [...document.querySelectorAll(".ct")].filter((x) => x.value !== "").map((x) => ({ ingredient_id: +x.dataset.i, counted: num(x.value) })); if (!lines.length) return alert("Enter at least one count.");
+  const { data, error } = await sb.rpc("pos_stock_count", { p_lines: lines }); if (error) return alert(error.message); alert(data + " difference(s) posted."); P.stkView = "levels"; renderStock();
+};
+
+// ======================= Restaurant report (manager and admin) =======================
+function restaurantReport(D, from, to, rangeBar) {
+  const inR = (ts) => { const d = ldate(ts); return d >= from && d <= to; };
+  const os = (D.posO || []).filter((o) => ["paid", "charged"].includes(o.status) && o.closed_at && inR(o.closed_at)); const ids = new Set(os.map((o) => o.id));
+  const its = (D.posI || []).filter((i) => ids.has(i.order_id) && i.status !== "void"); const oi = {}; its.forEach((i) => (oi[i.order_id] = oi[i.order_id] || []).push(i));
+  const catOf = Object.fromEntries(P.items.map((i) => [i.id, i.category_id])), vItem = Object.fromEntries(P.vars.map((v) => [v.id, v.item_id])), catName = Object.fromEntries(P.cats.map((c) => [c.id, c.name]));
+  let sales = 0, svc = 0, disc = 0; os.forEach((o) => { const l = oi[o.id] || [], s = ordSub(l), t = ordTotal(o, l); sales += t; disc += num(o.discount); svc += t - Math.max(s - num(o.discount), 0); });
+  const byCat = {}, byItem = {}; its.forEach((i) => { const c = catName[catOf[vItem[i.variant_id]]] || "?"; byCat[c] = byCat[c] || { q: 0, a: 0 }; byCat[c].q += i.qty; byCat[c].a += lineAmt(i); const k = i.item_name + (i.variant_name !== "Regular" ? " - " + i.variant_name : ""); byItem[k] = byItem[k] || { q: 0, a: 0 }; byItem[k].q += i.qty; byItem[k].a += lineAmt(i); });
+  const staff = (id) => (S.staff.find((x) => x.id === id) || {}).full_name || "";
+  const byW = {}; os.forEach((o) => { const w = staff(o.opened_by) || "?"; byW[w] = byW[w] || { n: 0, a: 0 }; byW[w].n++; byW[w].a += ordTotal(o, oi[o.id] || []); });
+  const pays = (D.posP || []).filter((p) => inR(p.created_at)), pm = {}; pays.forEach((p) => { const k = p.method + " " + p.currency; pm[k] = pm[k] || { a: 0, e: 0 }; pm[k].a += num(p.amount); pm[k].e += num(p.amount) * num(p.rate_to_egp); });
+  const adj = (D.posI || []).filter((i) => inR(i.created_at) && (i.comp || (i.status === "void" && i.void_reason && !/removed before/.test(i.void_reason))));
+  const sm = (D.stk || []).filter((m) => ["sale", "waste", "count"].includes(m.reason) && inR(m.created_at)); const cogs = { sale: 0, waste: 0, count: 0 }; sm.forEach((m) => (cogs[m.reason] += -num(m.qty) * num(m.unit_cost)));
+  const sh = (D.shifts || []).filter((s) => s.closed_at && inR(s.closed_at));
+  return rangeBar + `<p class="muted">Orders count on the day they were paid or charged to a room. Amounts in EGP and include service charge.</p>` +
+    tbl("restaurant_summary", ["Measure", "Value"], [["Orders", os.length], ["Sales (with service)", fx(sales)], ["of which service charge", fx(svc)], ["Discounts given", fx(disc)], ["Average per order", fx(os.length ? sales / os.length : 0)], ["Food cost: ingredients sold", fx(cogs.sale)], ["Food cost: waste", fx(cogs.waste)], ["Stock count variance (loss +, gain -)", fx(cogs.count)], ["Food cost % of sales", pct(cogs.sale + cogs.waste + cogs.count, sales)]]) +
+    tbl("sales_by_category", ["Category", "Qty", "EGP"], Object.entries(byCat).map(([k, a]) => [k, a.q, fx(a.a)])) +
+    tbl("sales_by_item", ["Item", "Qty", "EGP"], Object.entries(byItem).sort((a, b) => b[1].a - a[1].a).map(([k, a]) => [k, a.q, fx(a.a)])) +
+    tbl("payments_by_method", ["Method and currency", "Amount", "EGP"], Object.entries(pm).map(([k, a]) => [k, fx(a.a), fx(a.e)])) +
+    tbl("sales_by_waiter", ["Waiter", "Orders", "EGP"], Object.entries(byW).map(([k, a]) => [k, a.n, fx(a.a)])) +
+    tbl("comps_and_voids", ["When", "Order", "Item", "Qty", "Type", "Reason", "Approved by"], adj.map((i) => [new Date(i.created_at).toLocaleString(), i.order_id, i.item_name, i.qty, i.comp ? "comp" : "void", (i.void_reason || "").replace(/^COMP: /, ""), staff(i.approved_by)])) +
+    tbl("shift_cash_counts", ["Closed", "Cashier", "Float", "Expected", "Counted", "Over / short"], sh.map((s) => [new Date(s.closed_at).toLocaleString(), staff(s.user_id), fx(num(s.opening_float)), fx(num(s.expected_cash)), fx(num(s.counted_cash)), fx(num(s.counted_cash) - num(s.expected_cash))]));
+}
 
 const friendly = (e) => /no_overlap|conflicting/i.test(e.message) ? "That room is already booked for some of these nights." : e.message;
 
