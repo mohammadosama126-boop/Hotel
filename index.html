@@ -1,0 +1,699 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hotel Manager</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+:root{--ink:#1f2933;--quiet:#6b7280;--line:#e5e7eb;--hot:#2563eb;--hotbg:#dbeafe;--bad:#b91c1c}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.4 system-ui,Arial,sans-serif;color:var(--ink);background:#f9fafb}
+header{display:flex;gap:8px;align-items:center;padding:10px 14px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5;flex-wrap:wrap}
+header b{margin-right:8px}
+button,select,input,textarea{font:inherit;padding:7px 10px;border:1px solid #d1d5db;border-radius:6px;background:#fff}
+button{cursor:pointer}
+button.hot{background:var(--hot);color:#fff;border-color:var(--hot)}
+button.bad{color:var(--bad);border-color:var(--bad)}
+button.tab.on{background:var(--hotbg);border-color:var(--hot)}
+.sp{flex:1}
+main{padding:14px}
+.card{background:#fff;border:1px solid var(--line);border-radius:8px;padding:14px;max-width:420px;margin:40px auto}
+.card label,.form label{display:block;font-size:12px;color:var(--quiet);margin-top:8px}
+.card input{width:100%}
+#err{color:var(--bad);margin-top:8px;min-height:18px}
+.bar{display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
+.gridwrap{overflow:auto;background:#fff;border:1px solid var(--line);border-radius:8px}
+table.g{border-collapse:collapse;min-width:100%}
+table.g th,table.g td{border:1px solid var(--line);padding:0;height:36px;min-width:64px;text-align:center;font-size:12px}
+table.g th{background:#f3f4f6;color:var(--quiet);position:sticky;top:0}
+table.g td.room,table.g th.room{position:sticky;left:0;background:#f9fafb;min-width:58px;font-weight:600;z-index:2}
+table.g td.today,table.g th.today{background:#eff6ff}
+table.g td.cell{cursor:pointer;position:relative}
+table.g td.cell:hover{background:#f0f9ff}
+.stay{position:absolute;left:4px;top:4px;bottom:4px;border-radius:5px;padding:2px 6px;text-align:left;overflow:hidden;white-space:nowrap;font-size:12px;z-index:1;cursor:pointer;border:1px solid rgba(0,0,0,.2);line-height:26px}
+.stay.dim{opacity:.4}
+.stay.gone{filter:grayscale(1);opacity:.6}
+.legend{display:flex;gap:12px;margin-top:8px;font-size:12px;color:var(--quiet);flex-wrap:wrap}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:4px;vertical-align:-2px}
+dialog{border:1px solid var(--line);border-radius:10px;padding:16px;width:min(560px,96vw)}
+dialog::backdrop{background:rgba(0,0,0,.35)}
+.form{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+.form .full{grid-column:1/3}
+.form input,.form select,.form textarea{width:100%}
+.act{display:flex;gap:8px;margin-top:14px}
+.list{background:#fff;border:1px solid var(--line);border-radius:8px;margin-bottom:12px}
+.list h3{margin:0;padding:10px 12px;border-bottom:1px solid var(--line);font-size:14px}
+.list div.r{padding:9px 12px;border-bottom:1px solid var(--line);cursor:pointer;display:flex;gap:10px}
+.list div.r:last-child{border-bottom:0}
+.muted{color:var(--quiet)}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<dialog id="dlg"></dialog>
+
+<script>
+// ---- Config (public values; safe to be in the page) ----
+const SUPABASE_URL = "https://egagbrivgnztdybsgujk.supabase.co";
+const SUPABASE_KEY = "sb_publishable_g8puYymcp46jCbmpDX6BuA_hP8rGPvO";
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+const COLORS = ["#c7d2fe","#bbf7d0","#fde68a","#fbcfe8","#bae6fd","#fed7aa","#ddd6fe","#d9f99d","#fecaca","#a7f3d0"];
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const iso = (d) => { const x = new Date(d); return new Date(x.getTime() - x.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+const addDays = (s, n) => { const d = new Date(s + "T00:00:00"); d.setDate(d.getDate() + n); return iso(d); };
+
+const S = { me: null, rooms: [], sources: [], start: iso(new Date()), days: 14, tab: "grid", stays: [], res: {}, guests: {} };
+
+
+// ---------- Auto sign-out after 5 minutes of inactivity (a refresh does not reset the timer) ----------
+const IDLE_MS = Number(localStorage.getItem("hotel_idle_ms")) || 5 * 60 * 1000;
+const ACT_KEY = "hotel_last_activity";
+let lastTouch = 0;
+const touch = () => { const n = Date.now(); if (n - lastTouch > 3000) { lastTouch = n; try { localStorage.setItem(ACT_KEY, String(n)); } catch (e) {} } };
+const idleFor = () => { const t = Number(localStorage.getItem(ACT_KEY)); return t ? Date.now() - t : 0; };
+["click", "keydown", "mousemove", "touchstart", "scroll"].forEach((ev) => window.addEventListener(ev, touch, { passive: true, capture: true }));
+let idleTimer = null;
+function watchIdle() {
+  clearInterval(idleTimer);
+  idleTimer = setInterval(async () => {
+    if (idleFor() > IDLE_MS) { clearInterval(idleTimer); await sb.auth.signOut(); showLogin("Signed out after 5 minutes of inactivity."); }
+  }, 5000);
+}
+
+// ---------- Auth ----------
+async function boot() {
+  const { data } = await sb.auth.getSession();
+  if (!data.session) return showLogin();
+  if (!localStorage.getItem(ACT_KEY)) localStorage.setItem(ACT_KEY, String(Date.now()));
+  if (idleFor() > IDLE_MS) { await sb.auth.signOut(); return showLogin("Signed out after 5 minutes of inactivity."); }
+  const { data: me, error } = await sb.from("staff").select("*").eq("id", data.session.user.id).maybeSingle();
+  if (error || !me || !me.active) {
+    await sb.auth.signOut();
+    return showLogin(error ? "Database error: " + error.message : (!me ? "No staff row found for this login (id " + data.session.user.id + ")." : "This staff account is switched off."));
+  }
+  S.me = me;
+  watchIdle();
+  await loadRefs();
+  await render();
+}
+function showLogin(msg = "") {
+  $("#app").innerHTML = `<div class="card"><h2>Hotel Manager</h2>
+    <label>Email</label><input id="em" type="email" autocomplete="username">
+    <label>Password</label><input id="pw" type="password" autocomplete="current-password">
+    <div id="err">${esc(msg)}</div>
+    <button class="hot" id="go" style="width:100%;margin-top:8px">Sign in</button></div>`;
+  const go = async () => {
+    const { error } = await sb.auth.signInWithPassword({ email: $("#em").value.trim(), password: $("#pw").value });
+    if (error) $("#err").textContent = "Wrong email or password."; else { lastTouch = 0; touch(); boot(); }
+  };
+  $("#go").onclick = go;
+  $("#pw").onkeydown = (e) => { if (e.key === "Enter") go(); };
+}
+async function logout() { await sb.auth.signOut(); showLogin(); }
+
+// ---------- Data ----------
+async function loadRefs() {
+  const [r, s] = await Promise.all([
+    sb.from("rooms").select("*").order("number"),
+    sb.from("sources").select("*").order("name"),
+  ]);
+  S.allRooms = r.data || []; S.rooms = S.allRooms.filter((x) => x.active);
+  S.allSources = s.data || []; S.sources = S.allSources.filter((x) => x.active);
+  const st = await sb.from("staff").select("*").order("full_name"); S.staff = st.data || [];
+  await loadRates();
+}
+const srcColor = (id) => COLORS[Math.max(0, S.sources.findIndex((x) => x.id === id)) % COLORS.length];
+
+async function loadRange(from, to) {
+  const { data: stays, error } = await sb.from("stays").select("*").lt("check_in", to).gt("check_out", from);
+  if (error) { alert(error.message); return; }
+  S.stays = stays || [];
+  const rids = [...new Set(S.stays.map((s) => s.reservation_id))];
+  S.res = {}; S.guests = {};
+  if (rids.length) {
+    const { data: rs } = await sb.from("reservations").select("*").in("id", rids);
+    (rs || []).forEach((x) => (S.res[x.id] = x));
+    const gids = [...new Set((rs || []).map((x) => x.primary_guest_id).filter(Boolean))];
+    if (gids.length) {
+      const { data: gs } = await sb.from("guests_safe").select("*").in("id", gids);
+      (gs || []).forEach((g) => (S.guests[g.id] = g));
+    }
+  }
+}
+
+// ---------- Layout ----------
+async function render() {
+  $("#app").innerHTML = `<header><b>Hotel Manager</b>
+    <button class="tab ${S.tab === "grid" ? "on" : ""}" onclick="setTab('grid')">Rooming grid</button>
+    <button class="tab ${S.tab === "today" ? "on" : ""}" onclick="setTab('today')">Today</button>
+    ${isMgr() ? `<button class="tab ${S.tab === "reports" ? "on" : ""}" onclick="setTab('reports')">Reports</button>` : ""}
+    ${S.me.role === "admin" ? `<button class="tab ${S.tab === "admin" ? "on" : ""}" onclick="setTab('admin')">Admin</button>` : ""}
+    <span class="sp"></span><span class="muted">${esc(S.me.full_name)} (${S.me.role})</span>
+    <button onclick="myPw()">My password</button><button onclick="logout()">Sign out</button></header><main id="main"></main>`;
+  S.tab === "grid" ? await renderGrid() : S.tab === "today" ? await renderToday() : S.tab === "reports" ? await renderReports() : await renderAdmin();
+}
+window.setTab = (t) => { S.tab = t; render(); };
+window.logout = logout;
+
+async function renderGrid() {
+  const end = addDays(S.start, S.days);
+  await loadRange(S.start, end);
+  const today = iso(new Date());
+  const dates = Array.from({ length: S.days }, (_, i) => addDays(S.start, i));
+  let h = `<div class="bar">
+    <button onclick="nav(-7)">&larr; Week</button><button onclick="goToday()">Today</button><button onclick="nav(7)">Week &rarr;</button>
+    <select onchange="S.days=+this.value;render()">${[7, 14, 30].map((n) => `<option value="${n}" ${n === S.days ? "selected" : ""}>${n} days</option>`).join("")}</select>
+    <span class="sp"></span><button class="hot" onclick="openBooking()">+ New booking</button></div>
+    <div class="gridwrap"><table class="g"><thead><tr><th class="room">Room</th>${dates.map((d) => {
+      const dt = new Date(d + "T00:00:00");
+      return `<th class="${d === today ? "today" : ""}">${dt.toLocaleDateString("en", { weekday: "short" })}<br>${dt.getDate()}/${dt.getMonth() + 1}</th>`;
+    }).join("")}</tr></thead><tbody>`;
+  for (const room of S.rooms) {
+    h += `<tr><td class="room">${esc(room.number)}</td>`;
+    const mine = S.stays.filter((s) => s.room_id === room.id);
+    dates.forEach((d, i) => {
+      const starting = mine.find((s) => (s.check_in === d) || (i === 0 && s.check_in < d && s.check_out > d));
+      let inner = "";
+      if (starting) {
+        const from = starting.check_in < S.start ? S.start : starting.check_in;
+        const span = Math.min((new Date(starting.check_out) - new Date(from)) / 864e5, S.days - i);
+        const r = S.res[starting.reservation_id] || {};
+        const g = S.guests[r.primary_guest_id] || {};
+        const dim = ["cancelled", "no_show"].includes(r.status) ? "dim" : r.status === "departed" ? "gone" : "";
+        const label = `${g.full_name || r.group_name || "Booking"} · ${starting.guests_count}p`;
+        inner = `<div class="stay ${dim}" style="background:${srcColor(r.source_id)};width:calc(${span * 100}% - 8px + ${(span - 1)}px)" onclick="event.stopPropagation();openBooking(${starting.id})" title="${esc(label)}">${esc(label)}</div>`;
+      }
+      const covered = mine.some((s) => s.check_in < d && s.check_out > d && !(i === 0 && s.check_in < d));
+      h += `<td class="cell ${d === today ? "today" : ""}" ${!starting && !covered ? `onclick="openBooking(null,${room.id},'${d}')"` : ""}>${inner}</td>`;
+    });
+    h += `</tr>`;
+  }
+  h += `</tbody></table></div><div class="legend">${S.sources.map((s) => `<span><i style="background:${srcColor(s.id)}"></i>${esc(s.name)}</span>`).join("")}</div>`;
+  $("#main").innerHTML = h;
+}
+window.nav = (n) => { S.start = addDays(S.start, n); render(); };
+window.goToday = () => { S.start = iso(new Date()); render(); };
+
+async function renderToday() {
+  const t = iso(new Date());
+  const [a, d, i] = await Promise.all([
+    sb.from("stays").select("*").eq("check_in", t),
+    sb.from("stays").select("*").eq("check_out", t),
+    sb.from("stays").select("*").lte("check_in", t).gt("check_out", t),
+  ]);
+  const all = [...(a.data || []), ...(d.data || []), ...(i.data || [])];
+  const rids = [...new Set(all.map((s) => s.reservation_id))];
+  S.res = {}; S.guests = {};
+  if (rids.length) {
+    const { data: rs } = await sb.from("reservations").select("*").in("id", rids);
+    (rs || []).forEach((x) => (S.res[x.id] = x));
+    const gids = [...new Set((rs || []).map((x) => x.primary_guest_id).filter(Boolean))];
+    if (gids.length) { const { data: gs } = await sb.from("guests_safe").select("*").in("id", gids); (gs || []).forEach((g) => (S.guests[g.id] = g)); }
+  }
+  const room = (id) => (S.rooms.find((r) => r.id === id) || {}).number || "?";
+  const row = (s) => { const r = S.res[s.reservation_id] || {}; const g = S.guests[r.primary_guest_id] || {};
+    return `<div class="r" onclick="openBooking(${s.id})"><b>${esc(room(s.room_id))}</b><span>${esc(g.full_name || r.group_name || "")}</span><span class="muted">${s.guests_count}p · ${esc(r.status || "")}</span></div>`; };
+  const block = (title, arr) => `<div class="list"><h3>${title} (${arr.length})</h3>${arr.map(row).join("") || '<div class="r muted">None</div>'}</div>`;
+  $("#main").innerHTML = block("Arrivals today", a.data || []) + block("Departures today", d.data || []) + block("In house", i.data || []);
+}
+
+
+// ---------- Exchange rates (EGP per 1 unit) ----------
+S.R = { EGP: 1 }; S.rateInfo = {}; S.visaPct = 0;
+async function loadRates() {
+  const [{ data: ex }, { data: st }] = await Promise.all([
+    sb.from("exchange_rates").select("*").order("fetched_at", { ascending: false }).limit(60),
+    sb.from("settings").select("*").eq("key", "visa_surcharge_pct").maybeSingle(),
+  ]);
+  S.visaPct = st ? Number(st.value) || 0 : 0;
+  S.R = { EGP: 1 }; S.rateInfo = {};
+  for (const c of ["USD", "EUR"]) {
+    const row = (ex || []).find((x) => x.currency === c);
+    if (row) { S.rateInfo[c] = row; S.R[c] = Number(row.desk_rate ?? row.live_rate) || undefined; }
+  }
+  if (S.me) {
+    // refresh on every login / app open (skipped if refreshed in the last 10 minutes)
+    const stale = ["USD", "EUR"].some((c) => !S.rateInfo[c] || Date.now() - new Date(S.rateInfo[c].fetched_at) > 10 * 60e3);
+    if (stale) await fetchLive();
+  }
+}
+async function fetchLive() {
+  try {
+    const j = await (await fetch("https://open.er-api.com/v6/latest/EGP")).json();
+    if (!j.rates) return;
+    for (const c of ["USD", "EUR"]) {
+      const live = 1 / j.rates[c];
+      const desk = S.rateInfo[c] ? S.rateInfo[c].desk_rate : null;
+      const { data } = await sb.from("exchange_rates").insert({ currency: c, live_rate: live, desk_rate: desk, set_by: S.me.id }).select().single();
+      if (data) { S.rateInfo[c] = data; S.R[c] = Number(data.desk_rate ?? data.live_rate); }
+    }
+  } catch (e) { /* offline or blocked: keep last stored rate */ }
+}
+const conv = (amt, from, to) => (S.R[from] && S.R[to] ? (amt * S.R[from]) / S.R[to] : NaN);
+const money = (n, c) => (isFinite(n) ? n.toLocaleString("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " " + c : "set rate");
+const isMgr = () => S.me.role !== "reception";
+
+// ---------- Guest bill ----------
+async function openBill(resId, showCur) {
+  const [{ data: res }, { data: stays }, { data: charges }, { data: pays }] = await Promise.all([
+    sb.from("reservations").select("*").eq("id", resId).single(),
+    sb.from("stays").select("*").eq("reservation_id", resId).order("check_in"),
+    sb.from("charges").select("*").eq("reservation_id", resId).order("created_at"),
+    sb.from("payments").select("*").eq("reservation_id", resId).order("created_at"),
+  ]);
+  let g = {};
+  if (res.primary_guest_id) { const r = await sb.from("guests_safe").select("full_name").eq("id", res.primary_guest_id).single(); g = r.data || {}; }
+  const cur = showCur || res.currency;
+  const missing = ["USD", "EUR"].filter((c) => !S.R[c]);
+  const lines = [];
+  for (const st of stays) lines.push({ date: st.check_in, desc: `Room ${roomNo(st.room_id)}: ${st.nights} night(s) x ${st.rate_per_night}`, amt: st.nights * st.rate_per_night, cur: res.currency, room: true });
+  for (const c of charges) lines.push({ date: c.charge_date, desc: c.description + (c.kind !== "extra" ? ` [${c.kind.replace("_", " ")}]` : ""), amt: Number(c.amount), cur: c.currency, id: c.id, voided: c.voided, reason: c.void_reason, cost: c.outsourced_cost });
+  const live = lines.filter((l) => !l.voided);
+  const total = live.reduce((a, l) => a + conv(l.amt, l.cur, cur), 0);
+  const paid = (pays || []).filter((p) => !p.voided).reduce((a, p) => a + conv(Number(p.amount), p.currency, cur), 0);
+  const bal = total - paid;
+  const dlg = $("#dlg");
+  dlg.innerHTML = `<h3 style="margin-top:0">Guest bill: ${esc(g.full_name || res.group_name || "")} <span class="muted">(booking ${res.id}, ${res.status})</span></h3>
+    ${missing.length ? `<div id="err">Exchange rate missing for ${missing.join(", ")}. Open the Admin tab to set it.</div>` : ""}
+    <div class="bar"><span>Show in</span><select id="b_cur">${["EGP", "USD", "EUR"].map((c) => `<option ${c === cur ? "selected" : ""}>${c}</option>`).join("")}</select>
+    <span class="muted">Rates: 1 USD = ${(S.R.USD || 0).toFixed(2)} EGP, 1 EUR = ${(S.R.EUR || 0).toFixed(2)} EGP</span></div>
+    <div class="list"><h3>Charges</h3>${lines.map((l) => `<div class="r" style="${l.voided ? "text-decoration:line-through;opacity:.5" : ""}">
+      <span class="muted">${l.date || ""}</span><span style="flex:1">${esc(l.desc)}${l.voided ? " (void: " + esc(l.reason || "") + ")" : ""}</span>
+      <span>${money(l.amt, l.cur)}</span>${l.id && !l.voided && isMgr() ? `<button onclick="voidItem('charges',${l.id},${resId})">Void</button>` : ""}</div>`).join("") || '<div class="r muted">No charges</div>'}
+      <div class="r"><b style="flex:1">Total charges</b><b>${money(total, cur)}</b></div></div>
+    <div class="list"><h3>Payments</h3>${(pays || []).map((p) => `<div class="r" style="${p.voided ? "text-decoration:line-through;opacity:.5" : ""}">
+      <span class="muted">${(p.created_at || "").slice(0, 10)}</span><span style="flex:1">${p.method}${p.is_deposit ? " (deposit)" : ""}${p.note ? " - " + esc(p.note) : ""}</span>
+      <span>${money(Number(p.amount), p.currency)}</span>${!p.voided && isMgr() ? `<button onclick="voidItem('payments',${p.id},${resId})">Void</button>` : ""}</div>`).join("") || '<div class="r muted">No payments</div>'}
+      <div class="r"><b style="flex:1">Total paid</b><b>${money(paid, cur)}</b></div></div>
+    <div class="list"><div class="r"><b style="flex:1;font-size:16px">Balance due</b><b style="font-size:16px">${money(bal, cur)}</b></div></div>
+    <details><summary><b>Add charge</b></summary><div class="form">
+      <label>Type<select id="c_kind"><option value="extra">Extra (laundry, tour, transport...)</option><option value="application_fee">Application fee</option><option value="cancellation_fee">Cancellation fee</option><option value="no_show_fee">No-show fee</option>${isMgr() ? '<option value="discount">Discount (manager)</option>' : ""}</select></label>
+      <label>Description<input id="c_desc"></label>
+      <label>Amount<input id="c_amt" type="number" step="0.01"></label>
+      <label>Currency<select id="c_cur">${["EGP", "USD", "EUR"].map((c) => `<option ${c === res.currency ? "selected" : ""}>${c}</option>`).join("")}</select></label>
+      <label class="full">Your cost if outsourced (optional, for margin)<input id="c_cost" type="number" step="0.01"></label></div>
+      <button class="hot" id="c_add">Add charge</button></details>
+    <details open><summary><b>Add payment</b></summary><div class="form">
+      <label>Method<select id="p_m"><option value="cash">Cash</option><option value="visa">Visa${S.visaPct ? ` (+${S.visaPct}% surcharge)` : ""}</option><option value="bank_transfer">Bank transfer</option><option value="wallet">Wallet</option></select></label>
+      <label>Amount received<input id="p_amt" type="number" step="0.01"></label>
+      <label>Currency<select id="p_cur">${["EGP", "USD", "EUR"].map((c) => `<option ${c === cur ? "selected" : ""}>${c}</option>`).join("")}</select></label>
+      <label>Note<input id="p_note"></label>
+      <label><input type="checkbox" id="p_dep" style="width:auto"> Deposit</label></div>
+      <button class="hot" id="p_add">Add payment</button></details>
+    <div id="err2" style="color:var(--bad)"></div>
+    <div class="act"><button id="inv">Print invoice</button><button id="co" class="${Math.abs(bal) < 0.5 ? "hot" : ""}">Check out</button><span class="sp"></span><button onclick="$('#dlg').close();render()">Close</button></div>`;
+  if (!dlg.open) dlg.showModal();
+  const e2 = (m) => ($("#err2").textContent = m);
+  $("#b_cur").onchange = () => openBill(resId, $("#b_cur").value);
+  if (res.bill_locked) {
+    dlg.querySelectorAll("details").forEach((d) => d.remove());
+    dlg.querySelectorAll("button[onclick^='voidItem']").forEach((b) => b.remove());
+    $("#co").outerHTML = `<span class="muted">Checked out ${res.checked_out_at ? new Date(res.checked_out_at).toLocaleString() : ""}. Bill locked.</span>` + (isMgr() ? '<button id="reopen">Reopen bill (manager)</button>' : "");
+    $("#inv").onclick = () => printInvoice(res, g, lines, pays || [], cur, total, paid, bal);
+    if ($("#reopen")) $("#reopen").onclick = async () => {
+      const reason = prompt("Reason for reopening this bill?"); if (!reason) return;
+      const note = `${res.notes ? res.notes + "\n" : ""}Reopened ${iso(new Date())} by ${S.me.full_name}: ${reason}`;
+      const { error } = await sb.from("reservations").update({ bill_locked: false, status: "in_house", checked_out_at: null, checked_out_by: null, notes: note }).eq("id", resId);
+      error ? e2(error.message) : openBill(resId, cur);
+    };
+    return;
+  }
+  $("#c_add").onclick = async () => {
+    let amt = +$("#c_amt").value; const kind = $("#c_kind").value;
+    if (!amt || !$("#c_desc").value.trim()) return e2("Enter a description and an amount.");
+    if (kind === "discount") amt = -Math.abs(amt);
+    const { error } = await sb.from("charges").insert({ reservation_id: resId, kind, description: $("#c_desc").value.trim(), amount: amt, currency: $("#c_cur").value, outsourced_cost: +$("#c_cost").value || null, created_by: S.me.id });
+    error ? e2(error.message) : openBill(resId, cur);
+  };
+  $("#p_add").onclick = async () => {
+    const amt = +$("#p_amt").value, pc = $("#p_cur").value, m = $("#p_m").value;
+    if (!amt) return e2("Enter the amount received.");
+    if (!S.R[pc]) return e2("Set the exchange rate in the Admin tab first.");
+    const { error } = await sb.from("payments").insert({ reservation_id: resId, method: m, amount: amt, currency: pc, rate_to_egp: S.R[pc], is_deposit: $("#p_dep").checked, note: $("#p_note").value || null, created_by: S.me.id });
+    if (error) return e2(error.message);
+    if (m === "visa" && S.visaPct > 0 && amt > 0) {
+      const fee = Math.round((amt * S.visaPct) / (100 + S.visaPct) * 100) / 100;
+      await sb.from("charges").insert({ reservation_id: resId, kind: "visa_surcharge", description: `Visa surcharge ${S.visaPct}%`, amount: fee, currency: pc, created_by: S.me.id });
+    }
+    openBill(resId, cur);
+  };
+  $("#inv").onclick = () => printInvoice(res, g, lines, pays || [], cur, total, paid, bal);
+  $("#co").onclick = async () => {
+    const today = iso(new Date());
+    const early = stays.some((st) => st.check_in < today && st.check_out > today);
+    if (early) {
+      const last = stays.reduce((m, st) => (st.check_out > m ? st.check_out : m), "");
+      if (!isMgr()) return e2("Early departure: this guest is booked until " + last + ". A manager must check them out.");
+      if (confirm(`Early departure: booked until ${last}.\n\nOK = remove the unused nights (stay ends today, nights are freed and not charged).\nCancel = keep the full booking and charges.`)) {
+        for (const st of stays.filter((x) => x.check_in < today && x.check_out > today)) {
+          const r = await sb.from("stays").update({ check_out: today }).eq("id", st.id);
+          if (r.error) return e2(r.error.message);
+        }
+        alert("Stay shortened to today. Check the new balance (a refund may be due), settle it, then press Check out again.");
+        return openBill(resId, cur);
+      }
+      if (!confirm("Check out now and keep the full booking charges?")) return;
+    }
+    if (Math.abs(bal) >= 0.5 && !isMgr()) return e2("Balance is not zero. Only a manager can close a bill with a balance.");
+    if (Math.abs(bal) >= 0.5 && !confirm("The balance is not zero. Check out anyway?")) return;
+    const { error } = await sb.from("reservations").update({ status: "departed", checked_out_at: new Date().toISOString(), checked_out_by: S.me.id, bill_locked: true }).eq("id", resId);
+    if (error) return e2(error.message);
+    openBill(resId, cur);
+  };
+}
+window.voidItem = async (t, id, resId) => {
+  const reason = prompt("Reason for voiding?"); if (!reason) return;
+  const { error } = await sb.from(t).update({ voided: true, void_reason: reason }).eq("id", id);
+  error ? alert(error.message) : openBill(resId);
+};
+async function printInvoice(res, g, lines, pays, cur, total, paid, bal) {
+  const { data: inv, error } = await sb.from("invoices").insert({ reservation_id: res.id, issued_by: S.me.id }).select().single();
+  if (error) return alert(error.message);
+  const hotel = "Hotel";
+  const rows = lines.filter((l) => !l.voided).map((l) => `<tr><td>${esc(l.date || "")}</td><td>${esc(l.desc)}</td><td style="text-align:right">${money(conv(l.amt, l.cur, cur), cur)}</td></tr>`).join("");
+  const prow = pays.filter((p) => !p.voided).map((p) => `<tr><td>${(p.created_at || "").slice(0, 10)}</td><td>${p.method}${p.is_deposit ? " (deposit)" : ""}</td><td style="text-align:right">${money(conv(Number(p.amount), p.currency, cur), cur)}</td></tr>`).join("");
+  const w = window.open("", "_blank");
+  w.document.write(`<html><head><meta charset="utf-8"><title>${inv.number}</title><style>body{font:14px Arial;margin:30px}table{width:100%;border-collapse:collapse;margin:10px 0}td,th{border-bottom:1px solid #ddd;padding:6px;text-align:left}h2{margin:0}</style></head><body>
+   <h2>${hotel}</h2><p>Invoice / فاتورة <b>${inv.number}</b><br>Date / التاريخ: ${new Date().toLocaleDateString("en-GB")}<br>Guest / النزيل: ${esc(g.full_name || res.group_name || "")}</p>
+   <table><tr><th>Date</th><th>Description / البيان</th><th style="text-align:right">Amount / المبلغ</th></tr>${rows}
+   <tr><td></td><td><b>Total / الإجمالي</b></td><td style="text-align:right"><b>${money(total, cur)}</b></td></tr></table>
+   <table><tr><th>Date</th><th>Payment / الدفع</th><th style="text-align:right">Amount</th></tr>${prow}
+   <tr><td></td><td><b>Paid / المدفوع</b></td><td style="text-align:right"><b>${money(paid, cur)}</b></td></tr>
+   <tr><td></td><td><b>Balance due / المتبقي</b></td><td style="text-align:right"><b>${money(bal, cur)}</b></td></tr></table>
+   <script>window.onload=()=>window.print()<\/script></body></html>`);
+  w.document.close();
+}
+
+// ---------- Booking flow ----------
+const maxPax = (roomId) => ((S.allRooms.find((r) => r.id === +roomId) || {}).max_pax) || 2;
+const roomNo = (id) => ((S.allRooms.find((r) => r.id === +id) || {}).number) || "?";
+
+window.openBooking = (stayId, roomId, date) => (stayId ? editBooking(stayId) : step1(roomId, date));
+
+function step1(preRoom, date) {
+  const ci = date || iso(new Date());
+  const dlg = $("#dlg");
+  dlg.innerHTML = `<h3 style="margin-top:0">New booking: dates and guests</h3><div class="form">
+    <label>Check-in<input id="s_ci" type="date" value="${ci}"></label>
+    <label>Check-out<input id="s_co" type="date" value="${addDays(ci, 1)}"></label>
+    <label>Number of guests<input id="s_n" type="number" min="1" value="2"></label>
+    <label>&nbsp;<button class="hot" id="find" style="width:100%">Find rooms</button></label></div>
+    <div id="err"></div><div id="avail" style="margin-top:10px"></div>
+    <div class="act"><button onclick="$('#dlg').close()">Close</button></div>`;
+  dlg.showModal();
+  $("#find").onclick = async () => {
+    const ci = $("#s_ci").value, co = $("#s_co").value, n = +$("#s_n").value || 1;
+    if (!ci || !co || co <= ci) return ($("#err").textContent = "Check-out must be after check-in.");
+    $("#err").textContent = "";
+    const { data, error } = await sb.from("stays").select("room_id").lt("check_in", co).gt("check_out", ci);
+    if (error) return ($("#err").textContent = error.message);
+    const busy = new Set((data || []).map((x) => x.room_id));
+    const free = S.rooms.filter((r) => !busy.has(r.id));
+    const fit = free.filter((r) => (r.max_pax || 2) >= n);
+    const small = free.filter((r) => (r.max_pax || 2) < n);
+    $("#avail").innerHTML = `<b>${fit.length} room(s) free for ${n} guest(s), ${ci} to ${co}</b>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">${fit.map((r) =>
+        `<button data-r="${r.id}" class="${r.id === preRoom ? "hot" : ""}">${esc(r.number)} <span style="opacity:.7">max ${r.max_pax || 2}</span>${r.notes ? `<br><small>${esc(r.notes)}</small>` : ""}</button>`).join("") || '<span class="muted">No room fits. Try other dates or split the party across rooms.</span>'}</div>
+      ${small.length ? `<div class="muted" style="margin-top:8px">Free but too small: ${small.map((r) => `${esc(r.number)} (max ${r.max_pax || 2})`).join(", ")}</div>` : ""}`;
+    $("#avail").querySelectorAll("button[data-r]").forEach((bt) => (bt.onclick = () => bookingForm({ ci, co, n, roomId: +bt.dataset.r })));
+  };
+}
+
+function guestBlock(i, g, hideId) {
+  const v = (k) => esc(g && g[k] != null ? g[k] : "");
+  return `<fieldset class="gb" data-id="${g ? g.id : ""}" style="border:1px solid var(--line);border-radius:8px;margin:10px 0;padding:8px 10px">
+    <legend><b>Guest ${i + 1}${i === 0 ? " (main)" : ""}</b></legend><div class="form">
+    <label class="full">Full name *<input class="g_name" value="${v("full_name")}"></label>
+    <label>Nationality<input class="g_nat" value="${v("nationality")}"></label>
+    <label>Date of birth<input class="g_dob" type="date" value="${v("date_of_birth")}"></label>
+    <label>Passport / ID number<input class="g_idn" value="${v("id_number")}" ${hideId ? 'placeholder="hidden" data-hidden="1"' : ""}></label>
+    <label>Phone<input class="g_phone" value="${v("phone")}"></label>
+    <label class="full">Email<input class="g_email" value="${v("email")}"></label></div></fieldset>`;
+}
+
+// ctx: {ci, co, n, roomId} for new; {stay, res, guests} for edit
+function bookingForm(ctx) {
+  const edit = !!ctx.stay;
+  const canPrice = S.me.role !== "reception";
+  const res = ctx.res || {}, stay = ctx.stay || {};
+  const roomId = edit ? stay.room_id : ctx.roomId;
+  const ci = edit ? stay.check_in : ctx.ci, co = edit ? stay.check_out : ctx.co;
+  const guests = edit ? ctx.guests : Array.from({ length: ctx.n }, () => null);
+  const opt = (arr, sel, lab) => arr.map((x) => `<option value="${x.id}" ${x.id === sel ? "selected" : ""}>${esc(lab(x))}</option>`).join("");
+  const dlg = $("#dlg");
+  dlg.innerHTML = `<h3 style="margin-top:0">${edit ? "Edit booking" : "New booking"}</h3><div class="form">
+    <label>Room<select id="f_room">${opt(S.rooms, roomId, (x) => `${x.number} (max ${x.max_pax || 2})`)}</select></label>
+    <label>Source<select id="f_src">${opt(S.sources, res.source_id, (x) => x.name)}</select></label>
+    <label>Check-in<input id="f_ci" type="date" value="${ci}"></label>
+    <label>Check-out<input id="f_co" type="date" value="${co}"></label>
+    <label>Rate per night<input id="f_rate" type="number" step="0.01" value="${stay.rate_per_night || 0}" ${!canPrice && edit ? "disabled" : ""}></label>
+    <label>Currency<select id="f_cur">${["EGP", "USD", "EUR"].map((x) => `<option ${res.currency === x ? "selected" : ""}>${x}</option>`).join("")}</select></label>
+    <label>Status<select id="f_status">${["confirmed", "in_house", "departed", "cancelled", "no_show"].map((x) => `<option ${res.status === x ? "selected" : ""}>${x}</option>`).join("")}</select></label>
+    <label>Group / agency name<input id="f_grp" value="${esc(res.group_name || "")}"></label>
+    <label class="full">Notes<textarea id="f_notes" rows="2">${esc(res.notes || "")}</textarea></label></div>
+    <div id="gbs">${guests.map((g, i) => guestBlock(i, g, S.me.role === "reception" && g)).join("")}</div>
+    <button id="addg">+ Add guest</button> <span class="muted" id="paxinfo"></span>
+    <div id="err"></div>
+    <div class="act"><button class="hot" id="save">Save</button>${edit ? '<button id="bill">Guest bill</button>' : ""}<button onclick="$('#dlg').close()">Close</button><span class="sp"></span>
+    ${edit && S.me.role === "admin" ? `<button class="bad" id="del">Delete booking</button>` : ""}</div>`;
+  if (!dlg.open) dlg.showModal();
+  const info = () => { const c = document.querySelectorAll(".gb").length; $("#paxinfo").textContent = `${c} of max ${maxPax($("#f_room").value)} guests`; };
+  info();
+  $("#f_room").onchange = info;
+  $("#addg").onclick = () => {
+    const c = document.querySelectorAll(".gb").length;
+    if (c >= maxPax($("#f_room").value)) return ($("#err").textContent = `This room takes at most ${maxPax($("#f_room").value)} guests.`);
+    $("#err").textContent = "";
+    $("#gbs").insertAdjacentHTML("beforeend", guestBlock(c, null, false)); info();
+  };
+  $("#save").onclick = () => saveBooking(ctx);
+  if ($("#bill")) $("#bill").onclick = () => openBill(res.id);
+  if ($("#del")) $("#del").onclick = async () => {
+    if (!confirm("Delete this whole booking with its charges and payments? This cannot be undone.")) return;
+    const { error } = await sb.from("reservations").delete().eq("id", res.id);
+    if (error) return ($("#err").textContent = error.message);
+    dlg.close(); render();
+  };
+}
+
+async function editBooking(stayId) {
+  const { data: stay } = await sb.from("stays").select("*").eq("id", stayId).single();
+  const { data: res } = await sb.from("reservations").select("*").eq("id", stay.reservation_id).single();
+  const { data: links } = await sb.from("stay_guests").select("guest_id").eq("stay_id", stayId);
+  let ids = (links || []).map((x) => x.guest_id);
+  if (res.primary_guest_id && !ids.includes(res.primary_guest_id)) ids.unshift(res.primary_guest_id);
+  let guests = [];
+  if (ids.length) {
+    const { data } = await sb.from("guests_safe").select("*").in("id", ids);
+    guests = ids.map((id) => (data || []).find((g) => g.id === id)).filter(Boolean);
+    const p = guests.findIndex((g) => g.id === res.primary_guest_id);
+    if (p > 0) guests.unshift(guests.splice(p, 1)[0]);
+  }
+  bookingForm({ stay, res, guests });
+}
+
+async function saveBooking(ctx) {
+  const err = (m) => ($("#err").textContent = m);
+  const edit = !!ctx.stay;
+  const blocks = [...document.querySelectorAll(".gb")];
+  const ci = $("#f_ci").value, co = $("#f_co").value;
+  if (!ci || !co || co <= ci) return err("Check-out must be after check-in.");
+  const roomId = +$("#f_room").value;
+  if (blocks.length > maxPax(roomId)) return err(`Room ${roomNo(roomId)} takes at most ${maxPax(roomId)} guests.`);
+  for (const [i, b] of blocks.entries()) if (!b.querySelector(".g_name").value.trim()) return err(`Guest ${i + 1}: full name is required.`);
+
+  const rdata = { source_id: +$("#f_src").value, status: $("#f_status").value, currency: $("#f_cur").value,
+    group_name: $("#f_grp").value || null, notes: $("#f_notes").value || null };
+  const sdata = { room_id: roomId, check_in: ci, check_out: co, guests_count: blocks.length };
+  if (!$("#f_rate").disabled) sdata.rate_per_night = +$("#f_rate").value || 0;
+
+  let resId, stayId;
+  if (edit) {
+    resId = ctx.res.id; stayId = ctx.stay.id;
+    let r = await sb.from("stays").update(sdata).eq("id", stayId); if (r.error) return err(friendly(r.error));
+    r = await sb.from("reservations").update(rdata).eq("id", resId); if (r.error) return err(r.error.message);
+  } else {
+    let r = await sb.from("reservations").insert({ ...rdata, created_by: S.me.id }).select().single();
+    if (r.error) return err(r.error.message); resId = r.data.id;
+    r = await sb.from("stays").insert({ ...sdata, reservation_id: resId }).select().single();
+    if (r.error) {
+      const d = await sb.from("reservations").delete().eq("id", resId);
+      if (d.error) await sb.from("reservations").update({ status: "cancelled", notes: "Failed to save" }).eq("id", resId);
+      return err(friendly(r.error));
+    }
+    stayId = r.data.id;
+  }
+  // guests
+  const ids = [];
+  for (const b of blocks) {
+    const gid = b.dataset.id ? +b.dataset.id : null;
+    const g = { full_name: b.querySelector(".g_name").value.trim(), nationality: b.querySelector(".g_nat").value || null,
+      date_of_birth: b.querySelector(".g_dob").value || null, phone: b.querySelector(".g_phone").value || null,
+      email: b.querySelector(".g_email").value || null };
+    const idEl = b.querySelector(".g_idn");
+    if (!idEl.dataset.hidden) g.id_number = idEl.value || null;
+    if (gid) { const r = await sb.from("guests").update(g).eq("id", gid); if (r.error) return err(r.error.message); ids.push(gid); }
+    else { const r = await sb.from("guests").insert({ ...g, created_by: S.me.id }).select("id").single(); if (r.error) return err(r.error.message); ids.push(r.data.id); }
+  }
+  const { data: cur } = await sb.from("stay_guests").select("guest_id").eq("stay_id", stayId);
+  const have = new Set((cur || []).map((x) => x.guest_id));
+  const add = ids.filter((x) => !have.has(x)).map((guest_id) => ({ stay_id: stayId, guest_id }));
+  if (add.length) { const r = await sb.from("stay_guests").insert(add); if (r.error) return err(r.error.message); }
+  const r2 = await sb.from("reservations").update({ primary_guest_id: ids[0] }).eq("id", resId); if (r2.error) return err(r2.error.message);
+  $("#dlg").close();
+  render();
+}
+
+
+// ---------- Reports ----------
+const fx = (n) => (isFinite(n) ? n.toLocaleString("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "-");
+const dayDiff = (a, b) => Math.round((new Date(b) - new Date(a)) / 864e5);
+let CSV = {};
+window.dl = (key) => {
+  const rows = CSV[key]; const txt = "﻿" + rows.map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([txt], { type: "text/csv" })); a.download = key + ".csv"; a.click();
+};
+function tbl(key, head, rows, foot) {
+  CSV[key] = [head, ...rows, ...(foot ? [foot] : [])];
+  return `<div class="list"><h3 style="display:flex">${key.replace(/_/g, " ")}<span class="sp"></span><button onclick="dl('${key}')">Export CSV</button></h3><div style="overflow:auto"><table style="width:100%;border-collapse:collapse">
+    <tr>${head.map((h) => `<th style="text-align:left;padding:6px 10px" class="muted">${esc(h)}</th>`).join("")}</tr>
+    ${rows.map((r) => `<tr>${r.map((c) => `<td style="padding:6px 10px;border-top:1px solid var(--line)">${esc(c)}</td>`).join("")}</tr>`).join("") || `<tr><td class="muted" style="padding:10px">No data</td></tr>`}
+    ${foot ? `<tr>${foot.map((c) => `<td style="padding:6px 10px;border-top:2px solid var(--line)"><b>${esc(c)}</b></td>`).join("")}</tr>` : ""}</table></div></div>`;
+}
+async function all(table) {
+  let out = [], from = 0;
+  for (;;) { const { data, error } = await sb.from(table).select("*").range(from, from + 999); if (error) { alert(error.message); break; } out = out.concat(data); if (data.length < 1000) break; from += 1000; }
+  return out;
+}
+S.rep = { from: iso(new Date(new Date().getFullYear(), new Date().getMonth(), 1)), to: iso(new Date()) };
+window.runReports = () => { S.rep.from = $("#r_from").value; S.rep.to = $("#r_to").value; renderReports(); };
+async function renderReports() {
+  if (!isMgr()) return;
+  $("#main").innerHTML = '<p class="muted">Loading...</p>';
+  const { from, to } = S.rep; const toX = addDays(to, 1);
+  const [stays, resv, charges, pays] = await Promise.all([all("stays"), all("reservations"), all("charges"), all("payments")]);
+  const rm = Object.fromEntries(resv.map((r) => [r.id, r]));
+  const srcName = (id) => (S.allSources.find((x) => x.id === id) || {}).name || "(none)";
+  const egp = (a, c) => conv(Number(a), c, "EGP");
+
+  // room nights in range
+  const roomRev = {}, occ = {}; let nightsTotal = 0;
+  for (const st of stays) {
+    const r = rm[st.reservation_id]; if (!r || ["cancelled", "no_show"].includes(r.status)) continue;
+    const a = st.check_in > from ? st.check_in : from, b = st.check_out < toX ? st.check_out : toX;
+    const n = Math.max(0, dayDiff(a, b)); if (!n) continue;
+    const key = srcName(r.source_id);
+    roomRev[key] = (roomRev[key] || 0) + egp(n * st.rate_per_night, r.currency);
+    occ[st.room_id] = (occ[st.room_id] || 0) + n; nightsTotal += n;
+  }
+  const chRev = {};
+  for (const c of charges) if (!c.voided && c.charge_date >= from && c.charge_date <= to) chRev[c.kind] = (chRev[c.kind] || 0) + egp(c.amount, c.currency);
+  const roomTotal = Object.values(roomRev).reduce((a, b) => a + b, 0), chTotal = Object.values(chRev).reduce((a, b) => a + b, 0);
+
+  // payments in range
+  const pm = {};
+  for (const p of pays) { if (p.voided) continue; const d = (p.created_at || "").slice(0, 10); if (d < from || d > to) continue;
+    const k = p.method + " " + p.currency; pm[k] = pm[k] || { amt: 0, egp: 0 }; pm[k].amt += Number(p.amount); pm[k].egp += Number(p.amount) * Number(p.rate_to_egp); }
+
+  // balances per source (all time, excluding cancelled room nights)
+  const bal = {};
+  for (const st of stays) { const r = rm[st.reservation_id]; if (!r || ["cancelled", "no_show"].includes(r.status)) continue; const k = srcName(r.source_id); bal[k] = bal[k] || { t: 0, p: 0 }; bal[k].t += egp(st.nights * st.rate_per_night, r.currency); }
+  for (const c of charges) { if (c.voided) continue; const r = rm[c.reservation_id]; if (!r) continue; const k = srcName(r.source_id); bal[k] = bal[k] || { t: 0, p: 0 }; bal[k].t += egp(c.amount, c.currency); }
+  for (const p of pays) { if (p.voided) continue; const r = rm[p.reservation_id]; if (!r) continue; const k = srcName(r.source_id); bal[k] = bal[k] || { t: 0, p: 0 }; bal[k].p += Number(p.amount) * Number(p.rate_to_egp); }
+
+  const days = dayDiff(from, toX), cap = S.rooms.length * days;
+  const aud = (await sb.from("audit_log").select("*").order("at", { ascending: false }).limit(200)).data || [];
+  const who = (id) => (S.staff.find((x) => x.id === id) || {}).full_name || "";
+
+  $("#main").innerHTML = `<div class="bar"><span>From</span><input type="date" id="r_from" value="${from}"><span>to</span><input type="date" id="r_to" value="${to}"><button class="hot" onclick="runReports()">Run</button></div>
+   <p class="muted">All amounts in EGP at today's rates (payments at the rate they were taken). Cancelled and no-show bookings are excluded from room revenue.</p>` +
+   tbl("revenue_by_source", ["Source", "Room revenue EGP"], Object.entries(roomRev).map(([k, v]) => [k, fx(v)]), ["Room total", fx(roomTotal)]) +
+   tbl("other_charges", ["Charge type", "EGP"], Object.entries(chRev).map(([k, v]) => [k.replace("_", " "), fx(v)]), ["Charges total", fx(chTotal)]) +
+   tbl("payments_by_method", ["Method and currency", "Amount", "EGP equivalent"], Object.entries(pm).map(([k, v]) => [k, fx(v.amt), fx(v.egp)])) +
+   tbl("balances_by_source_all_time", ["Source", "Billed EGP", "Paid EGP", "Balance EGP"], Object.entries(bal).map(([k, v]) => [k, fx(v.t), fx(v.p), fx(v.t - v.p)]).sort((a, b) => parseFloat(b[3].replace(/,/g, "")) - parseFloat(a[3].replace(/,/g, "")))) +
+   tbl("occupancy_by_room", ["Room", "Nights", "Occupancy %"], S.rooms.map((r) => [r.number, occ[r.id] || 0, days ? (((occ[r.id] || 0) / days) * 100).toFixed(0) + "%" : ""]), ["All rooms", nightsTotal, cap ? ((nightsTotal / cap) * 100).toFixed(0) + "%" : ""]) +
+   tbl("audit_log_last_200", ["When", "Who", "Table", "Action", "Row"], aud.map((a) => [new Date(a.at).toLocaleString(), who(a.actor), a.table_name, a.action, a.row_id]));
+}
+
+// ---------- Admin ----------
+async function renderAdmin() {
+  await loadRefs();
+  const room = (r) => `<tr><td><input value="${esc(r.number)}" id="rn${r.id}" size="6"></td>
+    <td><input type="number" min="1" value="${r.max_pax || 2}" id="rp${r.id}" style="width:70px"></td>
+    <td><input value="${esc(r.notes || "")}" id="rd${r.id}" placeholder="bed layout, view, balcony..." style="width:100%"></td>
+    <td><input type="checkbox" id="ra${r.id}" ${r.active ? "checked" : ""}></td>
+    <td><button onclick="saveRoom(${r.id})">Save</button> <button class="bad" onclick="delRow('rooms',${r.id})">Delete</button></td></tr>`;
+  const src = (r) => `<tr><td><input value="${esc(r.name)}" id="sn${r.id}"></td>
+    <td><select id="sk${r.id}">${["direct", "platform", "agency", "other"].map((k) => `<option ${r.kind === k ? "selected" : ""}>${k}</option>`).join("")}</select></td>
+    <td><input type="checkbox" id="sa${r.id}" ${r.active ? "checked" : ""}></td>
+    <td><button onclick="saveSource(${r.id})">Save</button> <button class="bad" onclick="delRow('sources',${r.id})">Delete</button></td></tr>`;
+  $("#main").innerHTML = `<div class="list"><h3>Rooms</h3><div style="padding:10px;overflow:auto"><table style="width:100%"><tr class="muted"><td>Room</td><td>Max guests</td><td>Description</td><td>Active</td><td></td></tr>
+    ${S.allRooms.map(room).join("")}
+    <tr><td><input id="nrn" size="6" placeholder="New"></td><td><input id="nrp" type="number" min="1" value="2" style="width:70px"></td><td><input id="nrd" style="width:100%"></td><td></td><td><button class="hot" onclick="addRoom()">Add room</button></td></tr></table></div></div>
+
+    <div class="list"><h3>Staff</h3><div style="padding:10px;overflow:auto"><table style="width:100%"><tr class="muted"><td>Name</td><td>Role</td><td>Active</td><td></td></tr>
+    ${S.staff.map((m) => `<tr><td><input id="tn${m.id}" value="${esc(m.full_name)}"></td>
+      <td><select id="tr${m.id}" ${m.id === S.me.id ? "disabled" : ""}>${["admin", "manager", "reception"].map((r) => `<option ${m.role === r ? "selected" : ""}>${r}</option>`).join("")}</select></td>
+      <td><input type="checkbox" id="ta${m.id}" ${m.active ? "checked" : ""} ${m.id === S.me.id ? "disabled" : ""}></td>
+      <td><button onclick="saveStaff('${m.id}')">Save</button> <button onclick="setPw('${m.id}','${esc(m.full_name)}')">Set password</button></td></tr>`).join("")}</table>
+    <h4>Add staff login</h4><div class="form"><label>Full name<input id="ns_n"></label><label>Role<select id="ns_r"><option>reception</option><option>manager</option><option>admin</option></select></label>
+    <label>Email<input id="ns_e" type="email"></label><label>Password (min 6)<input id="ns_p" type="text"></label></div>
+    <button class="hot" onclick="addStaff()">Create login</button>
+    <p class="muted">You choose each person's real password; they can sign in straight away and can change it themselves with "My password". If the new person can't sign in, in Supabase open Authentication, then Providers, then Email, and switch off "Confirm email". Switch a person off with Active rather than deleting.</p></div></div>
+    <div class="list"><h3>Sources</h3><div style="padding:10px;overflow:auto"><table style="width:100%"><tr class="muted"><td>Name</td><td>Kind</td><td>Active</td><td></td></tr>
+    ${S.allSources.map(src).join("")}
+    <tr><td><input id="nsn" placeholder="New source"></td><td><select id="nsk"><option>direct</option><option>platform</option><option selected>agency</option><option>other</option></select></td><td></td><td><button class="hot" onclick="addSource()">Add source</button></td></tr></table></div></div>
+    <div class="list"><h3>Exchange rates (EGP per 1 unit)</h3><div style="padding:10px">
+    ${["USD", "EUR"].map((c) => { const r = S.rateInfo[c] || {}; return `<div class="bar"><b style="width:40px">${c}</b><span>Live: ${r.live_rate ? Number(r.live_rate).toFixed(2) : "n/a"}</span>
+      <span>Desk rate:</span><input id="dk${c}" type="number" step="0.01" style="width:100px" value="${r.desk_rate ?? ""}" placeholder="use live">
+      <button onclick="saveDesk('${c}')">Save</button><span class="muted">${r.fetched_at ? "updated " + new Date(r.fetched_at).toLocaleString() : ""}</span></div>`; }).join("")}
+    <button onclick="refreshLive()">Refresh live rates now</button>
+    <p class="muted">The desk rate, when filled, is used for all new bills and payments. Leave it empty to follow the live rate. Each payment keeps the rate it was made at.</p></div></div>
+    <div class="list"><h3>Visa surcharge</h3><div class="bar" style="padding:10px"><input id="visa" type="number" step="0.1" style="width:90px" value="${S.visaPct}"> % <button onclick="saveVisa()">Save</button></div></div>
+    <p class="muted">A room or source that already has bookings can't be deleted. Untick Active instead and it disappears from new bookings but keeps its history.</p>`;
+}
+const adminDone = (error) => { if (error) alert(/foreign key|violates/i.test(error.message) ? "It is used by bookings, so it can't be deleted. Untick Active instead." : error.message); else render(); };
+window.setPw = async (id, name) => {
+  const pw = prompt("New password for " + name + " (min 6 characters):"); if (!pw) return;
+  if (pw.length < 6) return alert("Too short.");
+  const { error } = await sb.rpc("admin_set_password", { target: id, new_password: pw });
+  alert(error ? error.message : "Password changed for " + name + ".");
+};
+window.myPw = async () => {
+  const pw = prompt("Your new password (min 6 characters):"); if (!pw) return;
+  if (pw.length < 6) return alert("Too short.");
+  const { error } = await sb.auth.updateUser({ password: pw });
+  alert(error ? error.message : "Password changed.");
+};
+window.saveStaff = async (id) => adminDone((await sb.from("staff").update({ full_name: $("#tn" + id).value.trim(), role: $("#tr" + id).value, active: $("#ta" + id).checked }).eq("id", id)).error);
+window.addStaff = async () => {
+  const name = $("#ns_n").value.trim(), email = $("#ns_e").value.trim(), pw = $("#ns_p").value;
+  if (!name || !email || pw.length < 6) return alert("Enter name, email and a password of at least 6 characters.");
+  const c = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
+  const { data, error } = await c.auth.signUp({ email, password: pw });
+  if (error) return alert(error.message);
+  if (!data.user || !data.user.id) return alert("Could not create the login.");
+  const r = await sb.from("staff").insert({ id: data.user.id, full_name: name, role: $("#ns_r").value });
+  if (r.error) return alert(r.error.message);
+  alert(data.session ? "Login created." : "Login created. If they cannot sign in, turn off Confirm email in Supabase (Authentication, Providers, Email) or confirm the user there.");
+  render();
+};
+window.saveRoom = async (id) => adminDone((await sb.from("rooms").update({ number: $("#rn" + id).value.trim(), max_pax: +$("#rp" + id).value || 2, notes: $("#rd" + id).value || null, active: $("#ra" + id).checked }).eq("id", id)).error);
+window.addRoom = async () => { const n = $("#nrn").value.trim(); if (!n) return; adminDone((await sb.from("rooms").insert({ number: n, max_pax: +$("#nrp").value || 2, notes: $("#nrd").value || null })).error); };
+window.saveSource = async (id) => adminDone((await sb.from("sources").update({ name: $("#sn" + id).value.trim(), kind: $("#sk" + id).value, active: $("#sa" + id).checked }).eq("id", id)).error);
+window.addSource = async () => { const n = $("#nsn").value.trim(); if (!n) return; adminDone((await sb.from("sources").insert({ name: n, kind: $("#nsk").value })).error); };
+window.saveDesk = async (c) => { const v = $("#dk" + c).value; const r = S.rateInfo[c] || {};
+  adminDone((await sb.from("exchange_rates").insert({ currency: c, live_rate: r.live_rate || null, desk_rate: v === "" ? null : +v, set_by: S.me.id })).error); };
+window.refreshLive = async () => { await fetchLive(); render(); };
+window.saveVisa = async () => adminDone((await sb.from("settings").upsert({ key: "visa_surcharge_pct", value: +$("#visa").value || 0 })).error);
+window.delRow = async (t, id) => { if (!confirm("Delete this permanently?")) return; adminDone((await sb.from(t).delete().eq("id", id)).error); };
+
+const friendly = (e) => /no_overlap|conflicting/i.test(e.message) ? "That room is already booked for some of these nights." : e.message;
+
+boot();
+</script>
+</body>
+</html>
