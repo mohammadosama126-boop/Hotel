@@ -101,13 +101,16 @@ async function boot() {
 }
 function showLogin(msg = "") {
   $("#app").innerHTML = `<div class="card"><h2>Hotel Manager</h2>
-    <label>Email</label><input id="em" type="email" autocomplete="username">
-    <label>Password</label><input id="pw" type="password" autocomplete="current-password">
+    <label>Password</label><input id="pw" type="password" autocomplete="current-password" autofocus>
     <div id="err">${esc(msg)}</div>
     <button class="hot" id="go" style="width:100%;margin-top:8px">Sign in</button></div>`;
   const go = async () => {
-    const { error } = await sb.auth.signInWithPassword({ email: $("#em").value.trim(), password: $("#pw").value });
-    if (error) $("#err").textContent = "Wrong email or password."; else { lastTouch = 0; touch(); boot(); }
+    const pw = $("#pw").value; if (!pw) return;
+    const r = await sb.rpc("login_with_password", { pw });
+    if (r.error) { $("#err").textContent = /too many/i.test(r.error.message) ? r.error.message : "Could not sign in: " + r.error.message; return; }
+    if (!r.data) { $("#err").textContent = "Wrong password."; $("#pw").value = ""; return; }
+    const { error } = await sb.auth.signInWithPassword({ email: r.data, password: pw });
+    if (error) $("#err").textContent = "Wrong password."; else { lastTouch = 0; touch(); boot(); }
   };
   $("#go").onclick = go;
   $("#pw").onkeydown = (e) => { if (e.key === "Enter") go(); };
@@ -640,9 +643,9 @@ async function renderAdmin() {
       <td><input type="checkbox" id="ta${m.id}" ${m.active ? "checked" : ""} ${m.id === S.me.id ? "disabled" : ""}></td>
       <td><button onclick="saveStaff('${m.id}')">Save</button> <button onclick="setPw('${m.id}','${esc(m.full_name)}')">Set password</button></td></tr>`).join("")}</table>
     <h4>Add staff login</h4><div class="form"><label>Full name<input id="ns_n"></label><label>Role<select id="ns_r"><option>reception</option><option>manager</option><option>admin</option></select></label>
-    <label>Email<input id="ns_e" type="email"></label><label>Password (min 6)<input id="ns_p" type="text"></label></div>
+    <label>Password (min 6, must be different from everyone else's)<input id="ns_p" type="text"></label></div>
     <button class="hot" onclick="addStaff()">Create login</button>
-    <p class="muted">You choose each person's real password; they can sign in straight away and can change it themselves with "My password". If the new person can't sign in, in Supabase open Authentication, then Providers, then Email, and switch off "Confirm email". Switch a person off with Active rather than deleting.</p></div></div>
+    <p class="muted">People sign in with their password only, so every password must be different. You choose it; they can change it themselves with "My password". Switch a person off with Active rather than deleting.</p></div></div>
     <div class="list"><h3>Sources</h3><div style="padding:10px;overflow:auto"><table style="width:100%"><tr class="muted"><td>Name</td><td>Kind</td><td>Active</td><td></td></tr>
     ${S.allSources.map(src).join("")}
     <tr><td><input id="nsn" placeholder="New source"></td><td><select id="nsk"><option>direct</option><option>platform</option><option selected>agency</option><option>other</option></select></td><td></td><td><button class="hot" onclick="addSource()">Add source</button></td></tr></table></div></div>
@@ -665,20 +668,16 @@ window.setPw = async (id, name) => {
 window.myPw = async () => {
   const pw = prompt("Your new password (min 6 characters):"); if (!pw) return;
   if (pw.length < 6) return alert("Too short.");
-  const { error } = await sb.auth.updateUser({ password: pw });
+  const { error } = await sb.rpc("change_my_password", { new_password: pw });
   alert(error ? error.message : "Password changed.");
 };
 window.saveStaff = async (id) => adminDone((await sb.from("staff").update({ full_name: $("#tn" + id).value.trim(), role: $("#tr" + id).value, active: $("#ta" + id).checked }).eq("id", id)).error);
 window.addStaff = async () => {
-  const name = $("#ns_n").value.trim(), email = $("#ns_e").value.trim(), pw = $("#ns_p").value;
-  if (!name || !email || pw.length < 6) return alert("Enter name, email and a password of at least 6 characters.");
-  const c = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
-  const { data, error } = await c.auth.signUp({ email, password: pw });
+  const name = $("#ns_n").value.trim(), pw = $("#ns_p").value;
+  if (!name || pw.length < 6) return alert("Enter a name and a password of at least 6 characters.");
+  const { error } = await sb.rpc("admin_create_staff", { full_name: name, role: $("#ns_r").value, new_password: pw });
   if (error) return alert(error.message);
-  if (!data.user || !data.user.id) return alert("Could not create the login.");
-  const r = await sb.from("staff").insert({ id: data.user.id, full_name: name, role: $("#ns_r").value });
-  if (r.error) return alert(r.error.message);
-  alert(data.session ? "Login created." : "Login created. If they cannot sign in, turn off Confirm email in Supabase (Authentication, Providers, Email) or confirm the user there.");
+  alert("Login created. " + name + " signs in with the password only.");
   render();
 };
 window.saveRoom = async (id) => adminDone((await sb.from("rooms").update({ number: $("#rn" + id).value.trim(), max_pax: +$("#rp" + id).value || 2, notes: $("#rd" + id).value || null, active: $("#ra" + id).checked }).eq("id", id)).error);
