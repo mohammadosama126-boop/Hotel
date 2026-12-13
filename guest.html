@@ -40,11 +40,11 @@ const T = {
   en: { room: "Room", desc: "Your room", bf: "Breakfast", co: "Check-out", wifi: "Wi-Fi", pass: "Password", phone: "Reception", rules: "House rules", order: "Order food & drinks", amen: "Request cleaning, towels or amenities", my: "Your requests",
     notavail: "Room service is not available for this room right now. Please contact reception.", bad: "This code is not valid. Please contact reception.", back: "Back", add: "Add", qty: "Quantity", note: "Note (optional)", extras: "Extras",
     cart: "View order", total: "Total", svc: "Service charge may be added.", pay: "How would you like to pay?", now: "Pay on the spot (cash)", later: "Add to my room bill, pay at check-out", send: "Send to reception", sent: "Request sent. Reception will confirm shortly.",
-    st: { new: "Waiting for reception", accepted: "Accepted", done: "Done", rejected: "Not available" }, amenList: ["Extra towels", "Room cleaning", "Toiletries", "Extra pillow / blanket", "Other (write below)"], close: "Close", empty: "Your order is empty.", lang: "العربية", from: "from", free: "Tell us what you need" },
+    st: { new: "Waiting for reception", accepted: "Accepted", done: "Done", rejected: "Not available" }, amenList: ["Extra towels", "Room cleaning", "Toiletries", "Extra pillow / blanket", "Other (write below)"], close: "Close", empty: "Your order is empty.", lang: "العربية", from: "from", welcome: "Welcome", stay: "Your stay", arr: "Arrival", dep: "Departure", nts: "nights", gst: "guests", free: "Tell us what you need" },
   ar: { room: "غرفة", desc: "غرفتك", bf: "الإفطار", co: "موعد المغادرة", wifi: "الواي فاي", pass: "كلمة المرور", phone: "الاستقبال", rules: "تعليمات الفندق", order: "اطلب طعام ومشروبات", amen: "اطلب تنظيف أو مناشف أو مستلزمات", my: "طلباتك",
     notavail: "خدمة الغرف غير متاحة لهذه الغرفة حاليا. يرجى التواصل مع الاستقبال.", bad: "هذا الرمز غير صالح. يرجى التواصل مع الاستقبال.", back: "رجوع", add: "إضافة", qty: "الكمية", note: "ملاحظة (اختياري)", extras: "إضافات",
     cart: "عرض الطلب", total: "الإجمالي", svc: "قد تضاف رسوم خدمة.", pay: "كيف تريد الدفع؟", now: "الدفع فورا (نقدا)", later: "إضافة إلى فاتورة الغرفة والدفع عند المغادرة", send: "إرسال إلى الاستقبال", sent: "تم إرسال الطلب. سيؤكده الاستقبال قريبا.",
-    st: { new: "بانتظار الاستقبال", accepted: "تم القبول", done: "تم", rejected: "غير متاح" }, amenList: ["مناشف إضافية", "تنظيف الغرفة", "أدوات الحمام", "وسادة / بطانية إضافية", "أخرى (اكتب أدناه)"], close: "إغلاق", empty: "طلبك فارغ.", lang: "English", from: "من", free: "أخبرنا بما تحتاجه" },
+    st: { new: "بانتظار الاستقبال", accepted: "تم القبول", done: "تم", rejected: "غير متاح" }, amenList: ["مناشف إضافية", "تنظيف الغرفة", "أدوات الحمام", "وسادة / بطانية إضافية", "أخرى (اكتب أدناه)"], close: "إغلاق", empty: "طلبك فارغ.", lang: "English", from: "من", welcome: "أهلا بك", stay: "إقامتك", arr: "الوصول", dep: "المغادرة", nts: "ليالي", gst: "ضيوف", free: "أخبرنا بما تحتاجه" },
 };
 const t = (k) => T[LANG][k];
 const nm = (x) => (LANG === "ar" && x.name_ar) || x.name;
@@ -60,6 +60,11 @@ async function init() {
 }
 const head = () => `<div class="top"><h1>${esc(R.hotel)} - ${t("room")} ${esc(R.room)}</h1><button onclick="setLang()">${t("lang")}</button></div>`;
 window.setLang = () => { LANG = LANG === "ar" ? "en" : "ar"; localStorage.setItem("g_lang", LANG); init(); };
+function stayCard() {
+  if (!R.active || !R.guest) return "";
+  const d = (x) => (x ? new Date(x + "T00:00:00").toLocaleDateString(LANG === "ar" ? "ar-EG" : "en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric" }) : "");
+  return `<div class="card"><h3>${t("welcome")}</h3><div style="font-size:19px;font-weight:600">${esc(R.guest)}</div><div class="muted" style="margin-top:4px">${t("arr")}: ${d(R.check_in)}<br>${t("dep")}: ${d(R.check_out)}<br>${R.nights} ${t("nts")}${R.guests_count ? " - " + R.guests_count + " " + t("gst") : ""}</div></div>`;
+}
 function info() {
   const i = R.info || {}, rows = [[t("bf"), i.breakfast], [t("co"), i.checkout], [t("phone"), i.phone]].filter((x) => x[1]);
   return `<div class="card"><h3>${t("desc")}</h3>${R.description ? `<div>${esc(R.description)}</div>` : ""}${R.max_pax ? `<div class="muted">${R.max_pax} ${LANG === "ar" ? "ضيوف كحد أقصى" : "guests max"}</div>` : ""}</div>
@@ -69,7 +74,7 @@ function info() {
 function draw() {
   let h = `<div class="wrap">${head()}`;
   if (view === "home") {
-    h += info();
+    h += stayCard() + info();
     if (!R.active) h += `<div class="card bad">${t("notavail")}</div>`;
     else {
       h += `<button class="hot big" onclick="go('menu')">${t("order")}</button><button class="big" onclick="go('amen')">${t("amen")}</button>`;
