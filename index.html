@@ -7,55 +7,109 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
 <style>
-:root{--ink:#1f2933;--quiet:#6b7280;--line:#e5e7eb;--hot:#2563eb;--hotbg:#dbeafe;--bad:#b91c1c}
+:root{--ink:#0f172a;--quiet:#64748b;--line:#e6eaf3;--bg:#f3f6fb;--card:#fff;--hot:#0d9488;--hot2:#6366f1;--hotbg:#ccfbf1;--gold:#f5b942;--bad:#e11d48;--ok:#16a34a;--warn:#f59e0b;--r:14px;--sh:0 1px 2px rgba(15,23,42,.05),0 6px 20px rgba(15,23,42,.06)}
 *{box-sizing:border-box}
-body{margin:0;font:14px/1.4 system-ui,Arial,sans-serif;color:var(--ink);background:#f9fafb}
-header{display:flex;gap:8px;align-items:center;padding:10px 14px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5;flex-wrap:wrap}
-header b{margin-right:8px}
-button,select,input,textarea{font:inherit;padding:7px 10px;border:1px solid #d1d5db;border-radius:6px;background:#fff}
-button{cursor:pointer}
-button.hot{background:var(--hot);color:#fff;border-color:var(--hot)}
-button.bad{color:var(--bad);border-color:var(--bad)}
-button.tab.on{background:var(--hotbg);border-color:var(--hot)}
+html{scroll-behavior:smooth}
+body{margin:0;font:14px/1.45 "Inter",system-ui,-apple-system,"Segoe UI",Arial,sans-serif;color:var(--ink);background:radial-gradient(1200px 500px at 85% -10%,#e0f2fe 0,transparent 60%),radial-gradient(900px 400px at -10% 0,#ede9fe 0,transparent 55%),var(--bg);background-attachment:fixed;-webkit-font-smoothing:antialiased}
+header{display:flex;gap:10px;align-items:center;padding:10px 18px;background:linear-gradient(100deg,#0b1f3a 0,#0f4c5c 55%,#0d9488 130%);color:#fff;position:sticky;top:0;z-index:20;flex-wrap:wrap;box-shadow:0 4px 18px rgba(11,31,58,.25)}
+header b{margin-right:6px;font-size:16px;letter-spacing:.2px}
+header .muted{color:#cbd5e1}
+header button{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.18);color:#fff}
+header button:hover{background:rgba(255,255,255,.22)}
+nav.tabs{display:flex;gap:4px;flex-wrap:wrap}
+button,select,input,textarea{font:inherit;padding:8px 12px;border:1px solid #d5dbe8;border-radius:10px;background:#fff;color:var(--ink);transition:background .15s,border-color .15s,box-shadow .15s,transform .1s}
+input:focus,select:focus,textarea:focus{outline:0;border-color:var(--hot);box-shadow:0 0 0 3px rgba(13,148,136,.18)}
+button{cursor:pointer;font-weight:500}
+button:hover{border-color:var(--hot);box-shadow:0 2px 8px rgba(13,148,136,.15)}
+button:active{transform:scale(.97)}
+button:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
+button.hot{background:linear-gradient(135deg,var(--hot),#0891b2);color:#fff;border-color:transparent;box-shadow:0 4px 12px rgba(13,148,136,.28)}
+button.hot:hover{filter:brightness(1.07)}
+button.bad{color:var(--bad);border-color:#fecdd3;background:#fff5f6}
+button.tab{display:inline-flex;align-items:center;gap:7px;border-radius:999px;padding:7px 14px}
+button.tab i{font-style:normal;font-size:16px;line-height:1}
+header button.tab.on{background:#fff;color:#0f4c5c;border-color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.2)}
+main button.tab.on{background:var(--hotbg);border-color:var(--hot);color:#065f56}
+.badge{background:var(--bad);color:#fff;border-radius:999px;font-size:11px;padding:0 7px;line-height:18px;font-weight:700}
+.pulse{animation:pulse 1.4s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(225,29,72,.55)}70%{box-shadow:0 0 0 9px rgba(225,29,72,0)}100%{box-shadow:0 0 0 0 rgba(225,29,72,0)}}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 .sp{flex:1}
-main{padding:14px}
-.card{background:#fff;border:1px solid var(--line);border-radius:8px;padding:14px;max-width:420px;margin:40px auto}
-.card label,.form label{display:block;font-size:12px;color:var(--quiet);margin-top:8px}
+main{padding:18px;max-width:1500px;margin:0 auto;animation:rise .25s ease}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:22px;max-width:420px;margin:60px auto;box-shadow:var(--sh)}
+.card label,.form label{display:block;font-size:12px;color:var(--quiet);margin-top:8px;font-weight:500}
 .card input{width:100%}
 #err{color:var(--bad);margin-top:8px;min-height:18px}
-.bar{display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
-.gridwrap{overflow:auto;background:#fff;border:1px solid var(--line);border-radius:8px}
-table.g{border-collapse:collapse;min-width:100%}
-table.g th,table.g td{border:1px solid var(--line);padding:0;height:36px;min-width:64px;text-align:center;font-size:12px}
-table.g th{background:#f3f4f6;color:var(--quiet);position:sticky;top:0}
-table.g td.room,table.g th.room{position:sticky;left:0;background:#f9fafb;min-width:58px;font-weight:600;z-index:2}
-table.g td.today,table.g th.today{background:#eff6ff}
+.bar{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+.gridwrap{overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--sh);max-height:calc(100vh - 200px)}
+table.g{border-collapse:separate;border-spacing:0;min-width:100%}
+table.g th,table.g td{border-right:1px solid #eef1f7;border-bottom:1px solid #eef1f7;padding:0;height:40px;min-width:68px;text-align:center;font-size:12px}
+table.g th{background:#f8fafc;color:var(--quiet);position:sticky;top:0;z-index:3;font-weight:600}
+table.g td.room,table.g th.room{position:sticky;left:0;background:#f8fafc;min-width:62px;font-weight:700;z-index:4;color:#0f4c5c}
+table.g th.room{z-index:5}
+table.g td.today,table.g th.today{background:#ecfeff;color:#0e7490}
 table.g td.cell{cursor:pointer;position:relative}
-table.g td.cell:hover{background:#f0f9ff}
-.stay{position:absolute;left:4px;top:4px;bottom:4px;border-radius:5px;padding:2px 6px;text-align:left;overflow:hidden;white-space:nowrap;font-size:12px;z-index:1;cursor:pointer;border:1px solid rgba(0,0,0,.2);line-height:26px}
+table.g td.cell:hover{background:#f0fdfa}
+.stay{position:absolute;left:4px;top:5px;bottom:5px;border-radius:9px;padding:2px 8px;text-align:left;overflow:hidden;white-space:nowrap;font-size:12px;font-weight:600;z-index:1;cursor:pointer;border:1px solid rgba(15,23,42,.12);border-left:5px solid #94a3b8;line-height:28px;box-shadow:0 2px 6px rgba(15,23,42,.1);transition:transform .12s,box-shadow .12s}
+.stay:hover{transform:translateY(-1px);box-shadow:0 6px 14px rgba(15,23,42,.18)}
+.stay.st-confirmed{border-left-color:#3b82f6}.stay.st-in_house{border-left-color:#16a34a}.stay.st-departed{border-left-color:#94a3b8}
 .stay.dim{opacity:.4}
 .stay.gone{filter:grayscale(1);opacity:.6}
-.legend{display:flex;gap:12px;margin-top:8px;font-size:12px;color:var(--quiet);flex-wrap:wrap}
-.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:4px;vertical-align:-2px}
-dialog{border:1px solid var(--line);border-radius:10px;padding:16px;width:min(560px,96vw)}
-dialog::backdrop{background:rgba(0,0,0,.35)}
-.form{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+.legend{display:flex;gap:14px;margin-top:10px;font-size:12px;color:var(--quiet);flex-wrap:wrap;align-items:center}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:4px;margin-right:5px;vertical-align:-2px}
+dialog{border:0;border-radius:18px;padding:20px;width:min(580px,96vw);box-shadow:0 30px 80px rgba(15,23,42,.35);animation:rise .2s ease;max-height:92vh}
+dialog::backdrop{background:rgba(15,23,42,.45);backdrop-filter:blur(3px)}
+.form{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
 .form .full{grid-column:1/3}
 .form input,.form select,.form textarea{width:100%}
-.act{display:flex;gap:8px;margin-top:14px}
-.list{background:#fff;border:1px solid var(--line);border-radius:8px;margin-bottom:12px}
-.list h3{margin:0;padding:10px 12px;border-bottom:1px solid var(--line);font-size:14px}
-.list div.r{padding:9px 12px;border-bottom:1px solid var(--line);cursor:pointer;display:flex;gap:10px}
+.act{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap}
+.list{background:var(--card);border:1px solid var(--line);border-radius:var(--r);margin-bottom:14px;box-shadow:var(--sh);overflow:hidden}
+.list h3{margin:0;padding:12px 16px;border-bottom:1px solid var(--line);font-size:14px;background:linear-gradient(90deg,#f8fafc,#fff)}
+.list div.r{padding:11px 16px;border-bottom:1px solid #f0f3f9;cursor:pointer;display:flex;gap:12px;transition:background .12s}
+.list div.r:hover{background:#f0fdfa}
 .list div.r:last-child{border-bottom:0}
+.list.acc>h3{cursor:pointer;display:flex;align-items:center;gap:10px;user-select:none;border-bottom:0}
+.list.acc>h3::before{content:"\25B8";color:var(--hot);font-size:16px;transition:transform .2s;display:inline-block}
+.list.acc.open>h3::before{transform:rotate(90deg)}
+.list.acc.open>h3{border-bottom:1px solid var(--line)}
+.list.acc>h3:hover{background:#f0fdfa}
+.list.acc>.accb{display:none}
+.list.acc.open>.accb{display:block;animation:rise .2s ease}
+.accbar{display:flex;gap:8px;margin-bottom:10px;align-items:center}
+.accbar button{padding:5px 12px;font-size:12px;border-radius:999px}
 .muted{color:var(--quiet)}
-.tgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;margin-bottom:14px}
-.tbtn{height:84px;background:#fff;font-size:15px}.tbtn.busy{background:#fef3c7;border-color:#f59e0b}
-.pos2{display:grid;grid-template-columns:1fr minmax(300px,380px);gap:12px;align-items:start}
-@media(max-width:800px){.pos2{grid-template-columns:1fr}}
-.mgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}.mbtn{min-height:78px;background:#fff}
-.tl{display:flex;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line)}.tl.new{background:#f0f9ff}
-.chip{font-size:11px;padding:1px 6px;border-radius:9px;background:#e5e7eb}.chip.new{background:#dbeafe}
-.tot{padding:10px 12px}.tot div{display:flex;justify-content:space-between}.tot .grand{font-size:18px;font-weight:700;border-top:1px solid var(--line);margin-top:6px;padding-top:6px}
+.tgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:12px;margin-bottom:16px}
+.tbtn{height:96px;background:linear-gradient(160deg,#f0fdf4,#fff);border:1px solid #bbf7d0;border-radius:16px;font-size:16px;box-shadow:var(--sh);transition:transform .12s,box-shadow .12s}
+.tbtn:hover{transform:translateY(-3px);box-shadow:0 10px 22px rgba(15,23,42,.12)}
+.tbtn.busy{background:linear-gradient(160deg,#fffbeb,#fff);border-color:#fcd34d;animation:glow 2.4s infinite}
+@keyframes glow{0%,100%{box-shadow:var(--sh)}50%{box-shadow:0 0 0 4px rgba(245,158,11,.22)}}
+.pos2{display:grid;grid-template-columns:1fr minmax(310px,390px);gap:16px;align-items:start}
+@media(max-width:900px){.pos2{grid-template-columns:1fr}}
+.mgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}
+.mbtn{min-height:88px;background:#fff;border-radius:14px;box-shadow:var(--sh);transition:transform .12s,box-shadow .12s,border-color .12s}
+.mbtn:hover{transform:translateY(-2px);border-color:var(--hot)}
+.ticket{position:sticky;top:78px}
+.tl{display:flex;gap:10px;padding:10px 16px;border-bottom:1px solid #f0f3f9}.tl.new{background:#f0fdfa}
+.chip{font-size:11px;padding:2px 9px;border-radius:999px;background:#e2e8f0;font-weight:600}.chip.new{background:#cffafe;color:#155e75}.chip.sent{background:#dcfce7;color:#166534}
+.tot{padding:12px 16px}.tot div{display:flex;justify-content:space-between}.tot .grand{font-size:20px;font-weight:800;border-top:1px dashed var(--line);margin-top:8px;padding-top:8px;color:#0f4c5c}
+.dash{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;align-items:start}
+.dash .list{margin:0}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:2px}
+table{border-collapse:collapse}
+@media(max-width:760px){
+  header{padding:8px 12px}
+  nav.tabs{position:fixed;left:0;right:0;bottom:0;z-index:30;background:#0b1f3a;padding:6px 6px calc(6px + env(safe-area-inset-bottom));justify-content:space-around;flex-wrap:nowrap;overflow-x:auto;box-shadow:0 -6px 20px rgba(0,0,0,.25)}
+  nav.tabs button.tab{flex-direction:column;gap:2px;font-size:10px;padding:5px 9px;border-radius:12px;min-width:58px;background:transparent;border-color:transparent;color:#cbd5e1;box-shadow:none}
+  nav.tabs button.tab i{font-size:20px}
+  header nav.tabs button.tab.on{background:rgba(255,255,255,.16);color:#fff;box-shadow:none}
+  main{padding:12px 10px 92px}
+  .form{grid-template-columns:1fr}.form .full{grid-column:1}
+  .tgrid{grid-template-columns:repeat(auto-fill,minmax(104px,1fr))}
+  .mgrid{grid-template-columns:repeat(auto-fill,minmax(112px,1fr))}
+  .ticket{position:static}
+  button,select,input{min-height:42px}
+}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
@@ -157,12 +211,14 @@ async function loadRange(from, to) {
 }
 
 // ---------- Layout ----------
+const ICON = { grid: "🛏️", today: "📅", requests: "🔔", pos: "🍽️", stock: "📦", reports: "📊", expenses: "💸", rsetup: "🛠️", admin: "🛡️" };
+const reqLabel = (n) => `<i>${ICON.requests}</i><span>Requests</span>${n ? ` <b class="badge pulse">${n}</b>` : ""}`;
 async function render() {
-  const w = S.me.role === "waiter", T = (k, n) => `<button class="tab ${S.tab === k ? "on" : ""}" onclick="setTab('${k}')">${n}</button>`;
-  $("#app").innerHTML = `<header><b>${w ? "Restaurant" : "Hotel Manager"}</b>
-    ${w ? "" : T("grid", "Rooming grid") + T("today", "Today") + `<button id="reqtab" class="tab ${S.tab === "requests" ? "on" : ""}" onclick="setTab('requests')">Requests${S.reqN ? " (" + S.reqN + ")" : ""}</button>`}${S.me.role !== "reception" ? T("pos", "Restaurant") : ""}
+  const w = S.me.role === "waiter", T = (k, n) => `<button class="tab ${S.tab === k ? "on" : ""}" onclick="setTab('${k}')"><i>${ICON[k]}</i><span>${n}</span></button>`;
+  $("#app").innerHTML = `<header><b>${w ? "🍽️ Restaurant" : "🏨 Hotel Manager"}</b><nav class="tabs">
+    ${w ? "" : T("grid", "Rooming grid") + T("today", "Today") + `<button id="reqtab" class="tab ${S.tab === "requests" ? "on" : ""}" onclick="setTab('requests')">${reqLabel(S.reqN)}</button>`}${S.me.role !== "reception" ? T("pos", "Restaurant") : ""}
     ${isMgr() ? T("stock", "Stock") + T("reports", "Reports") + T("expenses", "Expenses") + T("rsetup", "Restaurant setup") : ""}
-    ${S.me.role === "admin" ? T("admin", "Admin") : ""}
+    ${S.me.role === "admin" ? T("admin", "Admin") : ""}</nav>
     <span class="sp"></span><span class="muted">${esc(S.me.full_name)} (${S.me.role})</span>
     <button onclick="myPw()">My password</button><button onclick="logout()">Sign out</button></header><main id="main"></main>`;
   const okTabs = { waiter: ["pos"], reception: ["grid", "today", "requests"], manager: ["grid", "today", "requests", "pos", "stock", "reports", "expenses", "rsetup"], admin: ["grid", "today", "requests", "pos", "stock", "reports", "expenses", "rsetup", "admin"] }[S.me.role] || ["grid"];
@@ -172,6 +228,20 @@ async function render() {
   t === "grid" ? await renderGrid() : t === "today" ? await renderToday() : t === "reports" ? await renderReports() : t === "expenses" ? await renderExpenses() : t === "requests" ? await renderRequests() : t === "pos" ? await renderPOS() : t === "stock" ? await renderStock() : t === "rsetup" ? await renderRSetup() : await renderAdmin();
 }
 window.setTab = (t) => { S.tab = t; render(); };
+// Collapsible sections: on long pages every titled box starts closed and opens when chosen.
+const ACC_TABS = ["rsetup", "admin", "expenses"]; S.open = S.open || {};
+function collapsify() {
+  const m = $("#main"); if (!m || !ACC_TABS.includes(S.tab) || m.dataset.acc === "1") return;
+  const boxes = [...m.querySelectorAll(":scope > .list, :scope > div > .list")].filter((b) => b.firstElementChild && b.firstElementChild.tagName === "H3" && !b.classList.contains("ticket"));
+  if (!boxes.length) return; m.dataset.acc = "1";
+  boxes.forEach((b, bi) => { const h = b.firstElementChild, k = S.tab + "|" + h.textContent.trim().replace(/\s+/g, " "); const body = document.createElement("div"); body.className = "accb";
+    while (h.nextSibling) body.appendChild(h.nextSibling); b.appendChild(body); b.classList.add("acc"); if (window.__openAll || (k in S.open ? S.open[k] : (boxes.length === 1 || (S.tab === "expenses" && bi === 0)))) b.classList.add("open");
+    h.onclick = () => { b.classList.toggle("open"); S.open[k] = b.classList.contains("open"); }; });
+  if (boxes.length > 1) { const bar = document.createElement("div"); bar.className = "accbar"; bar.innerHTML = '<button data-a="1">Open all</button><button data-a="0">Close all</button><span class="muted">Tap a title to open it</span>';
+    bar.onclick = (e) => { const a = e.target.dataset && e.target.dataset.a; if (a === undefined) return; boxes.forEach((b) => { b.classList.toggle("open", a === "1"); const h = b.firstElementChild; S.open[S.tab + "|" + h.textContent.trim().replace(/\s+/g, " ")] = a === "1"; }); };
+    m.insertBefore(bar, m.firstChild); }
+}
+new MutationObserver(() => { const m = $("#main"); if (m && m.dataset.acc === "1" && !m.querySelector(".accb")) delete m.dataset.acc; collapsify(); }).observe(document.getElementById("app"), { childList: true, subtree: true });
 window.logout = logout;
 
 async function renderGrid() {
@@ -200,7 +270,7 @@ async function renderGrid() {
         const g = S.guests[r.primary_guest_id] || {};
         const dim = ["cancelled", "no_show"].includes(r.status) ? "dim" : r.status === "departed" ? "gone" : "";
         const label = `${g.full_name || r.group_name || "Booking"} · ${starting.guests_count}p`;
-        inner = `<div class="stay ${dim}" style="background:${srcColor(r.source_id)};width:calc(${span * 100}% - 8px + ${(span - 1)}px)" onclick="event.stopPropagation();openBooking(${starting.id})" title="${esc(label)}">${esc(label)}</div>`;
+        inner = `<div class="stay st-${r.status} ${dim}" style="background:${srcColor(r.source_id)};width:calc(${span * 100}% - 8px + ${(span - 1)}px)" onclick="event.stopPropagation();openBooking(${starting.id})" title="${esc(label)}">${esc(label)}</div>`;
       }
       const covered = mine.some((s) => s.check_in < d && s.check_out > d && !(i === 0 && s.check_in < d));
       h += `<td class="cell ${d === today ? "today" : ""}" ${!starting && !covered ? `onclick="openBooking(null,${room.id},'${d}')"` : ""}>${inner}</td>`;
@@ -232,8 +302,8 @@ async function renderToday() {
   const room = (id) => (S.rooms.find((r) => r.id === id) || {}).number || "?";
   const row = (s) => { const r = S.res[s.reservation_id] || {}; const g = S.guests[r.primary_guest_id] || {};
     return `<div class="r" onclick="openBooking(${s.id})"><b>${esc(room(s.room_id))}</b><span>${esc(g.full_name || r.group_name || "")}</span><span class="muted">${s.guests_count}p · ${esc(r.status || "")}</span></div>`; };
-  const block = (title, arr) => `<div class="list"><h3>${title} (${arr.length})</h3>${arr.map(row).join("") || '<div class="r muted">None</div>'}</div>`;
-  $("#main").innerHTML = block("Arrivals today", a.data || []) + block("Departures today", d.data || []) + block("In house", i.data || []);
+  const block = (title, arr) => `<div class="list"><h3>${title} <span class="badge" style="background:var(--hot)">${arr.length}</span></h3>${arr.map(row).join("") || '<div class="r muted">None</div>'}</div>`;
+  $("#main").innerHTML = `<div class="dash">${block("🛬 Arrivals today", a.data || []) + block("🛫 Departures today", d.data || []) + block("🛏️ In house", i.data || [])}</div>`;
 }
 
 
@@ -1284,13 +1354,13 @@ async function pollReq() {
   const n = data.length; if (n > (S.reqN || 0)) { beep(); try { if (window.Notification && Notification.permission === "granted") new Notification("New guest request", { body: n + " waiting in Requests" }); } catch (e) {} }
   document.title = n ? "(" + n + ") Hotel Manager" : "Hotel Manager";
   const changed = n !== S.reqN; S.reqN = n;
-  const b = $("#reqtab"); if (b) b.textContent = "Requests" + (n ? " (" + n + ")" : "");
+  const b = $("#reqtab"); if (b) b.innerHTML = reqLabel(n);
   if (changed && S.tab === "requests") renderRequests();
 }
 async function renderRequests() {
   const { data, error } = await sb.from("guest_requests").select("*").order("id", { ascending: false }).limit(60); if (error) return ($("#main").innerHTML = '<p class="muted">' + esc(error.message) + "</p>");
   const rn = Object.fromEntries((S.allRooms || []).map((r) => [r.id, r.number]));
-  S.reqN = data.filter((x) => x.status === "new").length; const b = $("#reqtab"); if (b) b.textContent = "Requests" + (S.reqN ? " (" + S.reqN + ")" : "");
+  S.reqN = data.filter((x) => x.status === "new").length; const b = $("#reqtab"); if (b) b.innerHTML = reqLabel(S.reqN);
   const lines = (g) => g.kind === "food" ? (g.items || []).map((i) => `${i.qty} x ${esc(i.name)}${i.note ? ` <span class="muted">(${esc(i.note)})</span>` : ""}`).join("<br>") : (g.items || []).map((i) => esc(i.label)).join(", ");
   const total = (g) => g.kind === "food" ? (g.items || []).reduce((a, i) => a + i.qty * Number(i.unit || 0), 0) : 0;
   const card = (g) => `<div class="list" style="padding:10px"><div class="bar" style="margin:0"><b>Room ${esc(rn[g.room_id] || "?")}</b><span class="muted">${new Date(g.created_at).toLocaleString()}</span><span class="chip ${g.status}">${g.status}</span><span class="sp"></span>
