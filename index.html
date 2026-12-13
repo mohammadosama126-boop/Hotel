@@ -997,7 +997,7 @@ async function renderOrder() {
     return `<button class="mbtn" onclick="pickItem(${i.id})">${esc(i.name)}${i.name_ar ? `<br><span class="muted" dir="rtl">${esc(i.name_ar)}</span>` : ""}<br><span class="muted">${vs.length > 1 ? "from " : ""}${fx(Math.min(...vs.map((v) => num(v.price))))}</span></button>`; }).join("");
   $("#main").innerHTML = `<div class="bar"><button onclick="backToTables()">&larr; Tables</button><b>${esc(tname || "Order")}</b><span class="muted">order #${o.id}</span>${o.pay_mode ? `<span class="chip" style="background:#fde68a">Guest chose: ${o.pay_mode === "now" ? "PAY ON SPOT (cash)" : "CHARGE TO ROOM"}</span>` : ""}<span class="sp"></span>
     <button onclick="printBill(false)">Print bill</button><button class="bad" onclick="cancelOrder()">Cancel order</button></div>
-    <div class="pos2"><div><div class="bar">${cats.map((c) => `<button class="tab ${c.id === P.cat ? "on" : ""}" onclick="P.cat=${c.id};renderOrder()">${esc(c.name)}</button>`).join("") || '<span class="muted">No menu yet. A manager sets it up in Restaurant setup.</span>'}</div><div class="mgrid">${menu}</div></div>
+    <div class="pos2"><div><div class="bar">${cats.map((c) => `<button class="tab ${c.id === P.cat ? "on" : ""}" onclick="P.cat=${c.id};renderOrder()">${esc(c.name)}</button>`).join("") || '<span class="muted">No menu yet. A manager sets it up in Restaurant setup.</span>'}</div><div class="mgrid">${menu}<button class="mbtn" style="border-style:dashed" onclick="customItem()">+ One-time item<br><span class="muted">not saved in menu</span></button></div></div>
     <div class="list ticket"><h3>Order</h3>${live.map((i) => `<div class="tl ${i.status}"><div style="flex:1"><b>${i.qty}&times; ${esc(i.item_name)}</b> <span class="muted">${i.variant_name !== "Regular" ? esc(i.variant_name) : ""}</span>
       ${(i.extras || []).map((e) => `<div class="muted">+ ${esc(e.name)}${num(e.price) ? " " + fx(num(e.price)) : ""}</div>`).join("")}${i.note ? `<div class="muted">"${esc(i.note)}"</div>` : ""}${i.comp ? `<div style="color:var(--bad)">COMP</div>` : ""}
       <span class="chip ${i.status}">${i.status === "new" ? "not sent" : "sent"}</span></div><div style="text-align:right">${fx(lineAmt(i))}<br>
@@ -1014,6 +1014,17 @@ window.pickItem = (id) => {
     <label class="muted">Note (no sugar, well done...)<input id="pn" style="width:100%"></label><label class="muted">Quantity<input id="pq" type="number" min="1" value="1" style="width:90px"></label>
     <div class="act"><button class="hot" id="pok">Add</button><button onclick="this.closest('dialog').close()">Cancel</button></div>`);
   p.q("#pok").onclick = () => { const v = +p.q('input[name="pv"]:checked').value, e = [...p.el.querySelectorAll(".pe:checked")].map((x) => +x.value); const q = Math.max(1, Math.floor(num(p.q("#pq").value))), n = p.q("#pn").value.trim(); p.close(); addLine(v, q, e, n); };
+};
+window.customItem = () => {
+  const p = popup(`<h3 style="margin-top:0">One-time item</h3><p class="muted">For outside orders or anything not on the menu. It is added to this order only and is not saved in the menu.</p>
+    <label class="muted">Name<input id="ci_n" style="width:100%"></label><label class="muted">Price (EGP, each)<input id="ci_p" type="number" min="0" step="0.01" style="width:140px"></label>
+    <label class="muted">Quantity<input id="ci_q" type="number" min="1" value="1" style="width:90px"></label><label class="muted">Note<input id="ci_t" style="width:100%"></label>
+    <div class="act"><button class="hot" id="ci_ok">Add</button><button onclick="this.closest('dialog').close()">Cancel</button></div>`);
+  p.q("#ci_ok").onclick = async () => {
+    const n = p.q("#ci_n").value.trim(), pr = num(p.q("#ci_p").value), q = Math.max(1, Math.floor(num(p.q("#ci_q").value)));
+    if (!n) return alert("Enter an item name."); if (!(pr >= 0) || p.q("#ci_p").value === "") return alert("Enter a price.");
+    const { error } = await sb.rpc("pos_add_custom_item", { oid: P.order.id, iname: n, price: pr, q, nt: p.q("#ci_t").value.trim() }); if (error) return alert(error.message); p.close(); renderOrder();
+  };
 };
 async function addLine(variant_id, qty, extra_ids, note) {
   const { error } = await sb.from("pos_order_items").insert({ order_id: P.order.id, variant_id, qty, extra_ids, note: note || null }); error ? alert(error.message) : renderOrder();
@@ -1228,7 +1239,7 @@ function restaurantReport(D, from, to, rangeBar) {
   const its = (D.posI || []).filter((i) => ids.has(i.order_id) && i.status !== "void"); const oi = {}; its.forEach((i) => (oi[i.order_id] = oi[i.order_id] || []).push(i));
   const catOf = Object.fromEntries(P.items.map((i) => [i.id, i.category_id])), vItem = Object.fromEntries(P.vars.map((v) => [v.id, v.item_id])), catName = Object.fromEntries(P.cats.map((c) => [c.id, c.name]));
   let sales = 0, svc = 0, disc = 0; os.forEach((o) => { const l = oi[o.id] || [], s = ordSub(l), t = ordTotal(o, l); sales += t; disc += num(o.discount); svc += t - Math.max(s - num(o.discount), 0); });
-  const byCat = {}, byItem = {}; its.forEach((i) => { const c = catName[catOf[vItem[i.variant_id]]] || "?"; byCat[c] = byCat[c] || { q: 0, a: 0 }; byCat[c].q += i.qty; byCat[c].a += lineAmt(i); const k = i.item_name + (i.variant_name !== "Regular" ? " - " + i.variant_name : ""); byItem[k] = byItem[k] || { q: 0, a: 0 }; byItem[k].q += i.qty; byItem[k].a += lineAmt(i); });
+  const byCat = {}, byItem = {}; its.forEach((i) => { const c = catName[catOf[vItem[i.variant_id]]] || "One-time items"; byCat[c] = byCat[c] || { q: 0, a: 0 }; byCat[c].q += i.qty; byCat[c].a += lineAmt(i); const k = i.item_name + (i.variant_name !== "Regular" ? " - " + i.variant_name : ""); byItem[k] = byItem[k] || { q: 0, a: 0 }; byItem[k].q += i.qty; byItem[k].a += lineAmt(i); });
   const staff = (id) => (S.staff.find((x) => x.id === id) || {}).full_name || "";
   const byW = {}; os.forEach((o) => { const w = staff(o.opened_by) || "?"; byW[w] = byW[w] || { n: 0, a: 0 }; byW[w].n++; byW[w].a += ordTotal(o, oi[o.id] || []); });
   const pays = (D.posP || []).filter((p) => inR(p.created_at)), pm = {}; pays.forEach((p) => { const k = p.method + " " + p.currency; pm[k] = pm[k] || { a: 0, e: 0 }; pm[k].a += num(p.amount); pm[k].e += num(p.amount) * num(p.rate_to_egp); });
