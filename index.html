@@ -880,7 +880,7 @@ window.saveVisa = async () => adminDone((await sb.from("settings").upsert({ key:
 window.delRow = async (t, id) => { if (!confirm("Delete this permanently?")) return; adminDone((await sb.from(t).delete().eq("id", id)).error); };
 
 // ======================= Restaurant and cafe POS =======================
-const P = { tables: [], cats: [], items: [], vars: [], extras: [], ings: [], cfg: { pct: 0, rs: false, header: "Restaurant" }, shift: null, orders: [], oitems: [], cat: null, order: null, lines: [], pays: [], view: "levels", stkView: "levels" };
+const P = { tables: [], cats: [], items: [], vars: [], extras: [], ings: [], cfg: { pct: 0, rs: false, header: "Restaurant" }, shift: null, orders: [], oitems: [], cat: null, order: null, lines: [], pays: [], view: "levels", stkView: "levels", area: null };
 const isPOSMgr = () => ["admin", "manager"].includes(S.me.role);
 const num = (v) => Number(v) || 0;
 const lineAmt = (i) => i.qty * (num(i.unit_price) + num(i.extras_total));
@@ -932,10 +932,17 @@ async function renderPOS() {
   const bytable = Object.fromEntries(P.orders.filter((o) => o.table_id).map((o) => [o.table_id, o]));
   const tot = (o) => ordTotal(o, P.oitems.filter((i) => i.order_id === o.id));
   const rsOrders = P.orders.filter((o) => o.kind === "room_service");
+  const act = P.tables.filter((t) => t.active), areaOf = (t) => t.area || "Other";
+  const areas = [...new Set(act.map(areaOf))];
+  if (P.area && !areas.includes(P.area)) P.area = null;
+  if (!P.area && areas.length === 1) P.area = areas[0];
+  const shown = P.area ? act.filter((t) => areaOf(t) === P.area) : [];
   $("#main").innerHTML = `<div class="bar"><b>Restaurant</b><span class="sp"></span>
     ${P.shift ? `<span class="muted">Shift open since ${new Date(P.shift.opened_at).toLocaleTimeString()} - float ${fx(num(P.shift.opening_float))}</span><button onclick="closeShift()">Close shift</button>` : `<span style="color:var(--bad)">No shift open: you can take orders, but open a shift before taking payment.</span><button class="hot" onclick="openShift()">Open shift</button>`}
     <button class="hot" onclick="newRoomService()">+ Room service</button></div>
-    <div class="tgrid">${P.tables.filter((t) => t.active).map((t) => { const o = bytable[t.id]; return `<button class="tbtn ${o ? "busy" : ""}" onclick="openTable(${t.id})"><b>${esc(t.name)}</b><br><span class="muted">${o ? fx(tot(o)) + " EGP" : esc(t.area || "free")}</span></button>`; }).join("") || '<p class="muted">No tables yet. A manager adds them in Restaurant setup.</p>'}</div>
+    ${!P.area ? `<h3 style="margin:6px 0">Choose a location</h3><div class="tgrid">${areas.map((a) => { const ts = act.filter((t) => areaOf(t) === a), busy = ts.filter((t) => bytable[t.id]).length; return `<button class="tbtn ${busy ? "busy" : ""}" onclick="P.area=${JSON.stringify(a).replace(/"/g, "&quot;")};renderPOS()"><b>${esc(a)}</b><br><span class="muted">${ts.length} tables, ${busy} busy</span></button>`; }).join("") || '<p class="muted">No tables yet. A manager adds them in Restaurant setup.</p>'}</div>`
+    : `<div class="bar" style="margin-top:0">${areas.length > 1 ? `<button onclick="P.area=null;renderPOS()">&larr; Locations</button>` : ""}<b>${esc(P.area)}</b></div>
+    <div class="tgrid">${shown.map((t) => { const o = bytable[t.id]; return `<button class="tbtn ${o ? "busy" : ""}" onclick="openTable(${t.id})"><b>${esc(t.name)}</b><br><span class="muted">${o ? fx(tot(o)) + " EGP" : "free"}</span></button>`; }).join("")}</div>`}
     ${rsOrders.length ? `<div class="list"><h3>Open room service orders</h3>${rsOrders.map((o) => `<div class="r" onclick="openOrder(${o.id})"><b>${esc(o.note || "Room service")}</b>${o.pay_mode ? `<span class="chip" style="background:#fde68a">${o.pay_mode === "now" ? "PAY ON SPOT" : "TO ROOM"}</span>` : ""}<span class="sp"></span>${fx(tot(o))} EGP</div>`).join("")}</div>` : ""}`;
 }
 window.openShift = async () => {
@@ -1104,8 +1111,8 @@ async function renderRSetup() {
   $("#main").innerHTML = `<p class="muted">Everything the restaurant needs is set here. Changing a price affects new orders only; orders already taken keep the price they were taken at.</p>
     <div class="list"><h3>Service and receipts</h3><div class="bar" style="padding:10px"><label>Service charge % <input id="cs_pct" type="number" step="0.5" min="0" value="${P.cfg.pct}" style="width:80px"></label>
       <label>${chk("cs_rs", P.cfg.rs)} also on room service</label><label>Receipt title <input id="cs_h" value="${esc(P.cfg.header)}"></label><button class="hot" onclick="saveCfg()">Save</button></div></div>
-    <div class="list"><h3>Tables</h3><div style="padding:10px">${P.tables.map((t) => `<div class="bar" style="margin:0 0 6px">${inp("tb" + t.id, t.name)}${inp("ta" + t.id, t.area, 'placeholder="Area (indoor, terrace)"')}<label>${chk("tc" + t.id, t.active)} active</label><button onclick="saveTable(${t.id})">Save</button><button class="bad" onclick="delRowP('pos_tables',${t.id})">Delete</button></div>`).join("")}
-      <div class="bar"><input id="nt_n" placeholder="New table name"><input id="nt_a" placeholder="Area"><button class="hot" onclick="addTable()">Add table</button></div><div class="bar" style="padding:0 0 4px"><span class="muted">or many at once:</span><input id="nt_k" type="number" min="1" placeholder="How many" style="width:100px"><button onclick="addTables()">Add tables 1..N</button></div></div></div>
+    <div class="list"><h3>Tables</h3><div style="padding:10px"><datalist id="areas_dl">${[...new Set(P.tables.map((t) => t.area).filter(Boolean))].map((a) => `<option value="${esc(a)}">`).join("")}</datalist>${P.tables.length ? `<div class="bar" style="margin:0 0 8px"><b>Move many tables to an area:</b> tick them below (or <a href="#" onclick="tickNoArea();return false">tick all without an area</a>), then <input id="bulk_area" list="areas_dl" placeholder="Area name" style="width:160px"><button class="hot" onclick="setAreaBulk()">Apply to ticked tables</button></div>` : ""}${P.tables.map((t) => `<div class="bar" style="margin:0 0 6px"><input type="checkbox" class="tk" value="${t.id}" data-area="${esc(t.area || "")}">${inp("tb" + t.id, t.name)}${inp("ta" + t.id, t.area, 'placeholder="Area (indoor, terrace)" list="areas_dl"')}<label>${chk("tc" + t.id, t.active)} active</label><button onclick="saveTable(${t.id})">Save</button><button class="bad" onclick="delRowP('pos_tables',${t.id})">Delete</button></div>`).join("")}
+      <div class="bar"><input id="nt_n" placeholder="New table name"><input id="nt_a" placeholder="Area"><button class="hot" onclick="addTable()">Add table</button></div><div class="bar" style="padding:0 0 4px"><span class="muted">or many at once:</span><input id="nt_p" value="Table" style="width:110px" title="Name prefix"><input id="nt_k" type="number" min="1" placeholder="How many" style="width:100px"><input id="nt_ba" list="areas_dl" placeholder="Area (e.g. Terrace)" style="width:160px"><button onclick="addTables()">Add tables</button></div></div></div>
     <div class="list"><h3>Menu categories</h3><div style="padding:10px">${P.cats.map((c) => `<div class="bar" style="margin:0 0 6px">${inp("cn" + c.id, c.name)}${inp("ca" + c.id, c.name_ar, 'placeholder="Arabic" dir="rtl"')}<input id="cso${c.id}" type="number" value="${c.sort}" style="width:70px" title="Order"><label>${chk("cv" + c.id, c.active)} active</label><button onclick="saveCat(${c.id})">Save</button><button class="bad" onclick="delRowP('pos_categories',${c.id})">Delete</button></div>`).join("")}
       <div class="bar"><input id="nc_n" placeholder="New category (Hot drinks, Meals...)"><input id="nc_a" placeholder="Arabic" dir="rtl"><button class="hot" onclick="addCat()">Add category</button></div></div></div>
     <div class="list"><h3>Menu items, sizes and prices</h3><div style="padding:10px">${P.cats.map((c) => `<h4 style="margin:10px 0 0">${esc(c.name)}</h4>${P.items.filter((i) => i.category_id === c.id).map(itemBlock).join("") || '<span class="muted">No items</span>'}`).join("") || '<span class="muted">Add a category first.</span>'}
@@ -1122,7 +1129,20 @@ const g$ = (id) => document.getElementById(id);
 window.saveCfg = async () => { const rows = [{ key: "pos_service_pct", value: num(g$("cs_pct").value) }, { key: "pos_service_room_service", value: g$("cs_rs").checked }, { key: "pos_receipt_header", value: g$("cs_h").value }]; doneP(await sb.from("settings").upsert(rows)); };
 window.delRowP = async (t, id) => { if (!confirm("Delete this permanently?")) return; doneP(await sb.from(t).delete().eq("id", id)); };
 window.addTable = async () => { const n = g$("nt_n").value.trim(); if (!n) return; doneP(await sb.from("pos_tables").insert({ name: n, area: g$("nt_a").value.trim() || null })); };
-window.addTables = async () => { const k = Math.floor(num(g$("nt_k").value)); if (k < 1) return; const have = new Set(P.tables.map((t) => t.name)); const rows = []; for (let i = 1; i <= k; i++) if (!have.has("Table " + i)) rows.push({ name: "Table " + i }); if (rows.length) doneP(await sb.from("pos_tables").insert(rows)); };
+window.addTables = async () => {
+  const k = Math.floor(num(g$("nt_k").value)); if (k < 1 || k > 200) return alert("How many tables? (1 to 200)");
+  const pre = (g$("nt_p").value.trim() || "Table"), area = g$("nt_ba").value.trim() || null;
+  const esc2 = pre.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), re = new RegExp("^" + esc2 + " (\\d+)$");
+  let max = 0; P.tables.forEach((t) => { const m = re.exec(t.name); if (m) max = Math.max(max, +m[1]); });
+  const rows = []; for (let i = 1; i <= k; i++) rows.push({ name: pre + " " + (max + i), area });
+  doneP(await sb.from("pos_tables").insert(rows));
+};
+window.tickNoArea = () => document.querySelectorAll(".tk").forEach((c) => (c.checked = !c.dataset.area));
+window.setAreaBulk = async () => {
+  const ids = [...document.querySelectorAll(".tk:checked")].map((c) => +c.value), a = g$("bulk_area").value.trim();
+  if (!ids.length) return alert("Tick the tables first."); if (!a) return alert("Type the area name.");
+  doneP(await sb.from("pos_tables").update({ area: a }).in("id", ids));
+};
 window.saveTable = async (id) => doneP(await sb.from("pos_tables").update({ name: g$("tb" + id).value.trim(), area: g$("ta" + id).value.trim() || null, active: g$("tc" + id).checked }).eq("id", id));
 window.addCat = async () => { const n = g$("nc_n").value.trim(); if (!n) return; doneP(await sb.from("pos_categories").insert({ name: n, name_ar: g$("nc_a").value.trim() || null, sort: P.cats.length })); };
 window.saveCat = async (id) => doneP(await sb.from("pos_categories").update({ name: g$("cn" + id).value.trim(), name_ar: g$("ca" + id).value.trim() || null, sort: Math.floor(num(g$("cso" + id).value)), active: g$("cv" + id).checked }).eq("id", id));
