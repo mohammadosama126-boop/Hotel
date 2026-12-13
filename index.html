@@ -473,7 +473,7 @@ window.voidItem = async (t, id, resId) => {
 const maxPax = (roomId) => ((S.allRooms.find((r) => r.id === +roomId) || {}).max_pax) || 2;
 const roomNo = (id) => ((S.allRooms.find((r) => r.id === +id) || {}).number) || "?";
 
-window.openBooking = (stayId, roomId, date) => (stayId ? editBooking(stayId) : step1(roomId, date));
+window.openBooking = (stayId, roomId, date) => (stayId ? editBooking(stayId) : roomId ? (S.rooms.length && bookingForm({ ci: date || iso(new Date()), co: addDays(date || iso(new Date()), 1), n: 1, roomId })) : step1(roomId, date));
 
 function step1(preRoom, date) {
   const ci = date || iso(new Date());
@@ -862,7 +862,7 @@ window.voidExp = async (id) => { const reason = prompt("Reason for voiding this 
 
 // ---------- Admin ----------
 async function renderAdmin() {
-  await loadRefs(); S.guestInfo = ((await sb.from("settings").select("value").eq("key", "guest_info").maybeSingle()).data || {}).value || {};
+  await loadRefs(); S.taxRules = ((await sb.from("tax_rules").select("*").order("sort").order("id")).data) || []; S.guestInfo = ((await sb.from("settings").select("value").eq("key", "guest_info").maybeSingle()).data || {}).value || {};
   const room = (r) => `<tr><td><input value="${esc(r.number)}" id="rn${r.id}" size="6"></td>
     <td><input type="number" min="1" value="${r.max_pax || 2}" id="rp${r.id}" style="width:70px"></td>
     <td><input value="${esc(r.notes || "")}" id="rd${r.id}" placeholder="bed layout, view, balcony..." style="width:100%"></td>
@@ -896,6 +896,15 @@ async function renderAdmin() {
     <button onclick="refreshLive()">Refresh live rates now</button>
     <p class="muted">The desk rate, when filled, is used for all new bills and payments. Leave it empty to follow the live rate. Each payment keeps the rate it was made at.</p></div></div>
     <div class="list"><h3>Guest page (room QR codes)</h3><div style="padding:10px">${guestAdminHtml()}</div></div>
+    <div class="list"><h3>Taxes and service charges</h3><div style="padding:10px;overflow:auto"><table style="width:100%"><tr class="muted"><td>Name</td><td>Arabic</td><td>%</td><td>Type</td><td>Applies to</td><td>On top of previous</td><td>On</td><td></td></tr>
+    ${(S.taxRules || []).map((r) => `<tr><td><input id="xn${r.id}" value="${esc(r.name)}"></td><td><input id="xa${r.id}" value="${esc(r.name_ar || "")}" dir="rtl"></td><td><input id="xp${r.id}" type="number" step="0.01" min="0" max="100" value="${r.pct}" style="width:80px"></td>
+      <td><select id="xk${r.id}"><option value="service" ${r.kind === "service" ? "selected" : ""}>service</option><option value="tax" ${r.kind === "tax" ? "selected" : ""}>tax</option></select></td>
+      <td><label><input type="checkbox" id="xr${r.id}" ${r.applies_to.includes("restaurant") ? "checked" : ""}> Restaurant (tables)</label><br><label><input type="checkbox" id="xs${r.id}" ${r.applies_to.includes("room_service") ? "checked" : ""}> Room service</label></td>
+      <td><input type="checkbox" id="xc${r.id}" ${r.compound ? "checked" : ""}></td><td><input type="checkbox" id="xo${r.id}" ${r.active ? "checked" : ""}></td>
+      <td><button onclick="saveTax(${r.id})">Save</button> <button class="bad" onclick="delRow('tax_rules',${r.id})">Delete</button></td></tr>`).join("")}
+    <tr><td><input id="nxn" placeholder="e.g. VAT"></td><td><input id="nxa" dir="rtl"></td><td><input id="nxp" type="number" step="0.01" min="0" max="100" style="width:80px"></td><td><select id="nxk"><option value="tax">tax</option><option value="service">service</option></select></td>
+      <td><label><input type="checkbox" id="nxr" checked> Restaurant (tables)</label><br><label><input type="checkbox" id="nxs"> Room service</label></td><td><input type="checkbox" id="nxc"></td><td></td><td><button class="hot" onclick="addTax()">Add</button></td></tr></table>
+    <p class="muted">Rules apply to new orders in the order shown. "On top of previous" calculates that line on the amount including the lines above it (for example VAT on food plus service). A waiter or manager can switch taxes and service off for one bill with "No taxes / service" on the order (manager password and a reason). Orders already open keep the rates they started with. Taxes on room nights are not part of this yet.</p></div></div>
     <div class="list"><h3>Visa surcharge</h3><div class="bar" style="padding:10px"><input id="visa" type="number" step="0.1" style="width:90px" value="${S.visaPct}"> % <button onclick="saveVisa()">Save</button></div></div>
     <p class="muted">A room or source that already has bookings can't be deleted. Untick Active instead and it disappears from new bookings but keeps its history.</p>`;
 }
@@ -938,6 +947,9 @@ const num = (v) => Number(v) || 0;
 const lineAmt = (i) => i.qty * (num(i.unit_price) + num(i.extras_total));
 const ordSub = (items) => items.filter((i) => i.status !== "void").reduce((a, i) => a + lineAmt(i), 0);
 const ordTotal = (o, items) => Math.round(Math.max(ordSub(items) - num(o.discount), 0) * (1 + num(o.service_pct) / 100) * 100) / 100;
+const taxBreak = (o, items) => { const base = Math.max(ordSub(items) - num(o.discount), 0), svcOld = num(o.service_pct);
+  const L = o.tax_lines && o.tax_lines.length ? o.tax_lines : svcOld ? [{ name: "Service charge", name_ar: "رسوم الخدمة", pct: svcOld, kind: "service", compound: false }] : []; let run = base; const out = L.map((l) => { const b = l.compound ? run : base, a = Math.round(b * num(l.pct)) / 100; run += a; return { ...l, amt: a }; });
+  if (out.length) { const diff = Math.round((ordTotal(o, items) - base - out.reduce((a, x) => a + x.amt, 0)) * 100) / 100; out[out.length - 1].amt = Math.round((out[out.length - 1].amt + diff) * 100) / 100; } return out; };
 const ordPaid = (pays) => pays.reduce((a, p) => a + num(p.amount) * num(p.rate_to_egp), 0);
 const natural = (a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true });
 const nm = (x) => x.name + (x.name_ar ? " / " + x.name_ar : "");
@@ -1075,7 +1087,7 @@ async function renderOrder() {
   const tname = o.kind === "dine_in" ? (P.tables.find((t) => t.id === o.table_id) || {}).name : o.note;
   const cats = P.cats.filter((c) => c.active); if (!P.cat || !cats.find((c) => c.id === P.cat)) P.cat = cats[0] && cats[0].id;
   const live = P.lines.filter((i) => i.status !== "void"), sub = ordSub(live), total = ordTotal(o, live);
-  const svc = Math.round(Math.max(sub - num(o.discount), 0) * num(o.service_pct)) / 100;
+  const tb = taxBreak(o, live);
   const hasNew = live.some((i) => i.status === "new");
   const menu = P.items.filter((i) => i.active && i.category_id === P.cat).map((i) => { const vs = P.vars.filter((v) => v.item_id === i.id && v.active); if (!vs.length) return "";
     return `<button class="mbtn" onclick="pickItem(${i.id})">${esc(i.name)}${i.name_ar ? `<br><span class="muted" dir="rtl">${esc(i.name_ar)}</span>` : ""}<br><span class="muted">${vs.length > 1 ? "from " : ""}${fx(Math.min(...vs.map((v) => num(v.price))))}</span></button>`; }).join("");
@@ -1087,8 +1099,8 @@ async function renderOrder() {
       <span class="chip ${i.status}">${i.status === "new" ? "not sent" : "sent"}</span></div><div style="text-align:right">${fx(lineAmt(i))}<br>
       ${i.status === "new" ? `<button onclick="qtyLine(${i.id},${i.qty - 1})">-</button><button onclick="qtyLine(${i.id},${i.qty + 1})">+</button><button class="bad" onclick="removeLine(${i.id})">x</button>`
         : `<button onclick="voidLine(${i.id})">Void</button>${i.comp ? "" : `<button onclick="compLine(${i.id})">Comp</button>`}`}</div></div>`).join("") || '<p class="muted" style="padding:10px">Tap items to add them.</p>'}
-      <div class="tot"><div>Subtotal <span>${fx(sub)}</span></div>${num(o.discount) ? `<div>Discount (${esc(o.discount_reason || "")}) <span>-${fx(num(o.discount))}</span></div>` : ""}${num(o.service_pct) ? `<div>Service ${num(o.service_pct)}% <span>${fx(svc)}</span></div>` : ""}<div class="grand">Total <span>${fx(total)} EGP</span></div></div>
-      <div class="bar" style="padding:10px">${hasNew ? `<button class="hot" onclick="sendItems()">Send to kitchen</button>` : ""}<button onclick="discountOrder()">Discount</button><button class="hot" onclick="payOrder()" ${live.length ? "" : "disabled"}>Pay</button><button onclick="roomCharge()" ${live.length ? "" : "disabled"}>Charge to room</button></div></div></div>`;
+      <div class="tot"><div>Subtotal <span>${fx(sub)}</span></div>${num(o.discount) ? `<div>Discount (${esc(o.discount_reason || "")}) <span>-${fx(num(o.discount))}</span></div>` : ""}${tb.map((x) => `<div>${esc(x.name)} ${num(x.pct)}%${x.compound ? " <span class=\"muted\">(on total so far)</span>" : ""} <span>${fx(x.amt)}</span></div>`).join("")}${o.tax_exempt ? `<div style="color:var(--bad)">No taxes or service on this bill <span class="muted">(${esc(o.tax_exempt_reason || "")})</span></div>` : ""}<div class="grand">Total <span>${fx(total)} EGP</span></div></div>
+      <div class="bar" style="padding:10px">${hasNew ? `<button class="hot" onclick="sendItems()">Send to kitchen</button>` : ""}<button onclick="discountOrder()">Discount</button><button onclick="taxExempt()">${o.tax_exempt ? "Apply taxes again" : "No taxes / service"}</button><button class="hot" onclick="payOrder()" ${live.length ? "" : "disabled"}>Pay</button><button onclick="roomCharge()" ${live.length ? "" : "disabled"}>Charge to room</button></div></div></div>`;
 }
 window.pickItem = (id) => {
   const it = P.items.find((x) => x.id === id), vs = P.vars.filter((v) => v.item_id === id && v.active), ex = P.extras.filter((e) => e.active && (!e.category_id || e.category_id === it.category_id));
@@ -1125,6 +1137,12 @@ window.compLine = async (id) => {
   const a = await approval("Comp (free of charge) this item"); if (!a) return;
   const { data, error } = await sb.rpc("pos_comp_item", { item: id, reason: a.reason, pw: a.pw }); if (error) return alert(error.message);
   if (data === "wrong_password") return alert("Wrong manager password."); renderOrder();
+};
+window.taxExempt = async () => {
+  if (P.order.tax_exempt) { const { error } = await sb.rpc("pos_set_tax_exempt", { oid: P.order.id, exempt: false, p_reason: "", pw: "" }); if (error) return alert(error.message); await refreshOrder(); return renderOrder(); }
+  const a = await approval("No service charge or taxes on this bill"); if (!a) return;
+  const { data, error } = await sb.rpc("pos_set_tax_exempt", { oid: P.order.id, exempt: true, p_reason: a.reason, pw: a.pw }); if (error) return alert(error.message);
+  if (data === "wrong_password") return alert("Wrong manager password."); await refreshOrder(); renderOrder();
 };
 window.discountOrder = async () => {
   const v = prompt("Discount amount in EGP (0 removes it):", String(num(P.order.discount))); if (v === null) return;
@@ -1208,7 +1226,7 @@ async function printKitchen(lines) {
 // Restaurant bill / receipt (80 mm thermal or A4)
 async function printReceiptHtml(o, lines, pays, final, mode) {
   const pi = await piGet(); mode = mode || "80";
-  const live = lines.filter((i) => i.status !== "void"), sub = ordSub(live), total = ordTotal(o, live), svc = Math.round(Math.max(sub - num(o.discount), 0) * num(o.service_pct)) / 100;
+  const live = lines.filter((i) => i.status !== "void"), sub = ordSub(live), total = ordTotal(o, live), tb = taxBreak(o, live);
   const tname = o.kind === "dine_in" ? (P.tables.find((t) => t.id === o.table_id) || {}).name || o.note : (o.note || "Room service"), who = await staffName(o.opened_by);
   const A4 = mode === "a4", nm = (i) => `${esc(i.item_name)}${i.variant_name && i.variant_name !== "Regular" ? " (" + esc(i.variant_name) + ")" : ""}`;
   const tr3 = (en, ar, v, bold) => `<tr class="${bold ? "b" : ""}" style="${bold ? "font-size:1.2em" : ""}"><td>${en}</td><td class="ar r">${ar}</td><td class="r nw">${v}</td></tr>`;
@@ -1217,7 +1235,7 @@ async function printReceiptHtml(o, lines, pays, final, mode) {
     ? `<tr><td>${i.qty}</td><td>${nm(i)}${(i.extras || []).map((e) => `<div class="sm">+ ${esc(e.name)}</div>`).join("")}${i.comp ? ' <span class="sm">(comp)</span>' : ""}</td><td class="ar">${esc(i.item_name_ar || "")}${i.comp ? ' <span class="sm">(مجاني)</span>' : ""}</td><td class="r nw">${fx(lineAmt(i) / i.qty)}</td><td class="r nw">${fx(lineAmt(i))}</td></tr>`
     : `<tr><td>${i.qty} x ${nm(i)}${(i.extras || []).map((e) => `<div class="sm">+ ${esc(e.name)}</div>`).join("")}${i.comp ? ' <span class="sm">(comp / مجاني)</span>' : ""}${i.item_name_ar ? `<div class="ar sm">${esc(i.item_name_ar)}</div>` : ""}</td><td class="r nw">${fx(lineAmt(i))}</td></tr>`).join("");
   const info = `<table class="sm"><tr><td>${final ? bi("Receipt", "إيصال") : bi("Bill", "فاتورة")} <b>#${o.id}</b></td><td class="r">${dt()}</td></tr><tr><td>${o.kind === "dine_in" ? bi("Table", "طاولة") : bi("Room", "غرفة")}: <b>${esc(tname || "")}</b></td><td class="r">${who ? esc(who) : ""}</td></tr>${o.guests_count ? `<tr><td colspan="2">${bi("Guests", "أشخاص")}: ${o.guests_count}</td></tr>` : ""}</table>`;
-  const tot = `<table>${tr3("Subtotal", "المجموع", fx(sub))}${num(o.discount) ? tr3("Discount", "خصم", "-" + fx(num(o.discount))) : ""}${num(o.service_pct) ? tr3(`Service ${num(o.service_pct)}%`, "رسوم الخدمة", fx(svc)) : ""}${tr3("TOTAL (EGP)", "الإجمالي", fx(total), true)}</table>`;
+  const tot = `<table>${tr3("Subtotal", "المجموع", fx(sub))}${num(o.discount) ? tr3("Discount", "خصم", "-" + fx(num(o.discount))) : ""}${tb.map((x) => tr3(`${esc(x.name)} ${num(x.pct)}%`, esc(x.name_ar || ""), fx(x.amt))).join("")}${o.tax_exempt ? tr3("No taxes / service", "معفى", "") : ""}${tr3("TOTAL (EGP)", "الإجمالي", fx(total), true)}</table>`;
   const payBlk = !final ? "" : (o.status === "charged" && !pays.length ? `<hr><div class="c b">${bi("Charged to room", "على حساب الغرفة")}</div>` : `<hr><table class="sm">${pays.map((x) => `<tr><td>${esc(String(x.method).replace("_", " "))} ${x.currency}</td><td class="r nw">${num(x.amount).toFixed(2)}${x.currency !== "EGP" ? ` @ ${num(x.rate_to_egp).toFixed(2)} = ${fx(num(x.amount) * num(x.rate_to_egp))} EGP` : ""}</td></tr>`).join("")}${change > 0.005 ? `<tr class="b"><td>${bi("Change", "الباقي")}</td><td class="r">${fx(change)} EGP</td></tr>` : ""}</table>`);
   const body = piHead(pi, P.cfg.header) + "<hr>" + info + "<hr>" + (A4 ? `<table><tr><th>Qty</th><th>Item</th><th class="ar">الصنف</th><th class="r">Price</th><th class="r">${bi("Amount", "المبلغ")}</th></tr>${lineRows}</table><hr>` : `<table>${lineRows}</table><hr>`) + tot + payBlk + piFoot(pi);
   printDoc(A4 ? `<div style="max-width:560px;margin:0 auto">${body}</div>` : body, mode);
@@ -1278,8 +1296,7 @@ async function renderRSetup() {
         <button onclick="saveVar(${v.id})">Save</button><button onclick="editRecipe(${v.id})">${recipeCount(v.id) ? "Recipe" + recipeCount(v.id) : "Add recipe (optional)"}</button><button class="bad" onclick="delVar(${v.id})">x</button></div>`).join("")}
       <div class="bar" style="margin:4px 0 0 24px"><input id="nvn${i.id}" placeholder="Size / variant (Small, Large...)" style="width:200px"><input id="nvp${i.id}" type="number" step="0.01" min="0" placeholder="Price" style="width:90px"><button onclick="addVar(${i.id})">Add size</button></div></div>`; };
   $("#main").innerHTML = `<p class="muted">Everything the restaurant needs is set here. Changing a price affects new orders only; orders already taken keep the price they were taken at.</p>
-    <div class="list"><h3>Service and receipts</h3><div class="bar" style="padding:10px"><label>Service charge % <input id="cs_pct" type="number" step="0.5" min="0" value="${P.cfg.pct}" style="width:80px"></label>
-      <label>${chk("cs_rs", P.cfg.rs)} also on room service</label><label>Receipt title <input id="cs_h" value="${esc(P.cfg.header)}"></label><button class="hot" onclick="saveCfg()">Save</button></div></div>
+    <div class="list"><h3>Receipts</h3><div class="bar" style="padding:10px"><label>Receipt title <input id="cs_h" value="${esc(P.cfg.header)}"></label><button class="hot" onclick="saveCfg()">Save</button><span class="muted">Service charge and taxes are set in Admin &rarr; Taxes and service charges.</span></div></div>
     ${await printSetupHtml()}
     <div class="list"><h3>Tables</h3><div style="padding:10px"><datalist id="areas_dl">${[...new Set(P.tables.map((t) => t.area).filter(Boolean))].map((a) => `<option value="${esc(a)}">`).join("")}</datalist>${P.tables.length ? `<div class="bar" style="margin:0 0 8px"><b>Move many tables to an area:</b> tick them below (or <a href="#" onclick="tickNoArea();return false">tick all without an area</a>), then <input id="bulk_area" list="areas_dl" placeholder="Area name" style="width:160px"><button class="hot" onclick="setAreaBulk()">Apply to ticked tables</button></div>` : ""}${P.tables.map((t) => `<div class="bar" style="margin:0 0 6px"><input type="checkbox" class="tk" value="${t.id}" data-area="${esc(t.area || "")}">${inp("tb" + t.id, t.name)}${inp("ta" + t.id, t.area, 'placeholder="Area (indoor, terrace)" list="areas_dl"')}<label>${chk("tc" + t.id, t.active)} active</label><button onclick="saveTable(${t.id})">Save</button><button class="bad" onclick="delRowP('pos_tables',${t.id})">Delete</button></div>`).join("")}
       <div class="bar"><input id="nt_n" placeholder="New table name"><input id="nt_a" placeholder="Area"><button class="hot" onclick="addTable()">Add table</button></div><div class="bar" style="padding:0 0 4px"><span class="muted">or many at once:</span><input id="nt_p" value="Table" style="width:110px" title="Name prefix"><input id="nt_k" type="number" min="1" placeholder="How many" style="width:100px"><input id="nt_ba" list="areas_dl" placeholder="Area (e.g. Terrace)" style="width:160px"><button onclick="addTables()">Add tables</button></div></div></div>
@@ -1294,9 +1311,22 @@ async function renderRSetup() {
       <p class="muted">Food / drink items go into recipes and count as food cost. Supplies (cleaning bottles, napkins, gas...) are stock you only track and buy: their purchase is booked as an ordinary expense. Columns: name, type, unit, reorder level (low-stock alert), cost per unit. Cost updates itself from each purchase.</p></div></div>`;
 }
 const recipeRows = {}; const recipeCount = (vid) => (P.rec && P.rec[vid]) ? ` (${P.rec[vid]})` : "";
+const taxRow = (pre, id) => { const v = (k) => g$(pre + k + (id || "")); const ap = []; if (v("r").checked) ap.push("restaurant"); if (v("s").checked) ap.push("room_service");
+  return { name: v("n").value.trim(), name_ar: v("a").value.trim() || null, pct: num(v("p").value), kind: v("k").value, applies_to: ap, compound: v("c").checked }; };
+window.alertsOn = async () => {
+  if (typeof Notification === "undefined") return alert("This browser can't show pop-up alerts (iPhone needs the page added to the Home Screen first). The beep and the red badge on Requests still work while the page is open.");
+  if (Notification.permission === "granted") { new Notification("Alerts are on", { body: "You will see new requests here." }); return alert("Browser alerts are already on."); }
+  if (Notification.permission === "denied") return alert("This browser is blocking alerts for this site, so the button can't turn them on.\n\nTo allow: tap the padlock (or the settings icon) beside the web address > Site settings > Notifications > Allow, then reload the page and press this button again.\n\nUntil then the beep and the red badge on Requests still work while the page is open.");
+  let p = "default"; try { p = await Notification.requestPermission(); } catch (e) {}
+  if (p === "granted") { try { new Notification("Alerts are on", { body: "You will see new requests here." }); } catch (e) {} alert("Browser alerts are on."); } else if (p === "denied") alert("Blocked. Allow notifications for this site from the padlock beside the web address, then reload.");
+  else alert("No answer was given. Press the button again and choose Allow.");
+  if (S.tab === "requests") try { renderRequests(); } catch (e) {}
+};
+window.saveTax = async (id) => { const r = taxRow("x", id); r.active = g$("xo" + id).checked; if (!r.name) return alert("Give it a name"); const { error } = await sb.from("tax_rules").update(r).eq("id", id); if (error) return alert(error.message); renderAdmin(); };
+window.addTax = async () => { const r = taxRow("nx", ""); if (!r.name) return alert("Give it a name"); if (!r.pct) return alert("Enter the percentage"); r.sort = ((S.taxRules || []).length + 1) * 10; const { error } = await sb.from("tax_rules").insert(r); if (error) return alert(error.message); renderAdmin(); };
 const doneP = (r) => { if (r.error) alert(/foreign key|violates/i.test(r.error.message) ? "It is used by orders or stock, so it can't be deleted. Untick it instead." : r.error.message); else renderRSetup(); };
 const g$ = (id) => document.getElementById(id);
-window.saveCfg = async () => { const rows = [{ key: "pos_service_pct", value: num(g$("cs_pct").value) }, { key: "pos_service_room_service", value: g$("cs_rs").checked }, { key: "pos_receipt_header", value: g$("cs_h").value }]; doneP(await sb.from("settings").upsert(rows)); };
+window.saveCfg = async () => { const rows = [{ key: "pos_receipt_header", value: g$("cs_h").value }]; doneP(await sb.from("settings").upsert(rows)); };
 window.delRowP = async (t, id) => { if (!confirm("Delete this permanently?")) return; doneP(await sb.from(t).delete().eq("id", id)); };
 window.addTable = async () => { const n = g$("nt_n").value.trim(); if (!n) return; doneP(await sb.from("pos_tables").insert({ name: n, area: g$("nt_a").value.trim() || null })); };
 window.addTables = async () => {
@@ -1459,7 +1489,7 @@ async function renderRequests() {
     ${g.status === "new" ? `<button class="hot" onclick="acceptReq(${g.id})">Accept${g.kind === "food" ? " and send to restaurant" : ""}</button> <button class="bad" onclick="rejectReq(${g.id})">Reject</button>`
       : g.status === "accepted" ? (g.kind === "amenity" ? `<button onclick="doneReq(${g.id})">Mark done</button>` : '<span class="muted">With the restaurant. It completes when the order is paid or charged to the room.</span> <button onclick="doneReq(' + g.id + ')">Mark done</button>') : g.reject_reason ? `<span class="muted">${esc(g.reject_reason)}</span>` : ""}</div>`;
   const open = data.filter((g) => ["new", "accepted"].includes(g.status)), old = data.filter((g) => !["new", "accepted"].includes(g.status));
-  $("#main").innerHTML = `<div class="bar"><b>Guest requests</b><span class="muted">refreshes by itself every 20 seconds</span><span class="sp"></span><button onclick="Notification.requestPermission().then((p) => alert(p === 'granted' ? 'Browser alerts are on.' : 'Not allowed.'))">Turn on browser alerts</button></div>${open.map(card).join("") || '<p class="muted">No open requests.</p>'}${old.length ? `<h4>Recent</h4>${old.slice(0, 20).map(card).join("")}` : ""}`;
+  $("#main").innerHTML = `<div class="bar"><b>Guest requests</b><span class="muted">refreshes by itself every 20 seconds</span><span class="sp"></span><button onclick="alertsOn()">Turn on browser alerts</button><span class="muted">${typeof Notification === "undefined" ? "(not supported on this browser)" : Notification.permission === "granted" ? "alerts are on" : Notification.permission === "denied" ? "blocked in this browser" : ""}</span></div>${open.map(card).join("") || '<p class="muted">No open requests.</p>'}${old.length ? `<h4>Recent</h4>${old.slice(0, 20).map(card).join("")}` : ""}`;
 }
 window.acceptReq = async (id) => { const { error } = await sb.rpc("accept_guest_request", { rid: id }); error ? alert(error.message) : renderRequests(); };
 window.rejectReq = async (id) => { const why = prompt("Reason shown to the guest (e.g. kitchen closed):", ""); if (why === null) return; const { error } = await sb.rpc("reject_guest_request", { rid: id, why }); error ? alert(error.message) : renderRequests(); };
