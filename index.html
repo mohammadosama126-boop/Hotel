@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hotel Manager</title>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
 <style>
 :root{--ink:#1f2933;--quiet:#6b7280;--line:#e5e7eb;--hot:#2563eb;--hotbg:#dbeafe;--bad:#b91c1c}
 *{box-sizing:border-box}
@@ -159,15 +160,16 @@ async function loadRange(from, to) {
 async function render() {
   const w = S.me.role === "waiter", T = (k, n) => `<button class="tab ${S.tab === k ? "on" : ""}" onclick="setTab('${k}')">${n}</button>`;
   $("#app").innerHTML = `<header><b>${w ? "Restaurant" : "Hotel Manager"}</b>
-    ${w ? "" : T("grid", "Rooming grid") + T("today", "Today")}${S.me.role !== "reception" ? T("pos", "Restaurant") : ""}
+    ${w ? "" : T("grid", "Rooming grid") + T("today", "Today") + `<button id="reqtab" class="tab ${S.tab === "requests" ? "on" : ""}" onclick="setTab('requests')">Requests${S.reqN ? " (" + S.reqN + ")" : ""}</button>`}${S.me.role !== "reception" ? T("pos", "Restaurant") : ""}
     ${isMgr() ? T("stock", "Stock") + T("reports", "Reports") + T("expenses", "Expenses") + T("rsetup", "Restaurant setup") : ""}
     ${S.me.role === "admin" ? T("admin", "Admin") : ""}
     <span class="sp"></span><span class="muted">${esc(S.me.full_name)} (${S.me.role})</span>
     <button onclick="myPw()">My password</button><button onclick="logout()">Sign out</button></header><main id="main"></main>`;
-  const okTabs = { waiter: ["pos"], reception: ["grid", "today"], manager: ["grid", "today", "pos", "stock", "reports", "expenses", "rsetup"], admin: ["grid", "today", "pos", "stock", "reports", "expenses", "rsetup", "admin"] }[S.me.role] || ["grid"];
+  const okTabs = { waiter: ["pos"], reception: ["grid", "today", "requests"], manager: ["grid", "today", "requests", "pos", "stock", "reports", "expenses", "rsetup"], admin: ["grid", "today", "requests", "pos", "stock", "reports", "expenses", "rsetup", "admin"] }[S.me.role] || ["grid"];
   if (!okTabs.includes(S.tab)) S.tab = okTabs[0];
+  if (!w) startReqPoll();
   const t = S.tab;
-  t === "grid" ? await renderGrid() : t === "today" ? await renderToday() : t === "reports" ? await renderReports() : t === "expenses" ? await renderExpenses() : t === "pos" ? await renderPOS() : t === "stock" ? await renderStock() : t === "rsetup" ? await renderRSetup() : await renderAdmin();
+  t === "grid" ? await renderGrid() : t === "today" ? await renderToday() : t === "reports" ? await renderReports() : t === "expenses" ? await renderExpenses() : t === "requests" ? await renderRequests() : t === "pos" ? await renderPOS() : t === "stock" ? await renderStock() : t === "rsetup" ? await renderRSetup() : await renderAdmin();
 }
 window.setTab = (t) => { S.tab = t; render(); };
 window.logout = logout;
@@ -477,7 +479,9 @@ function bookingForm(ctx) {
     <label>Source<select id="f_src">${opt(S.sources, res.source_id, (x) => x.name)}</select></label>
     <label>Check-in<input id="f_ci" type="date" value="${ci}"></label>
     <label>Check-out<input id="f_co" type="date" value="${co}"></label>
-    <label>Rate per night<input id="f_rate" type="number" step="0.01" value="${stay.rate_per_night || 0}" ${!canPrice && edit ? "disabled" : ""}></label>
+    <label>Price entered as<select id="f_rm" ${!canPrice && edit ? "disabled" : ""}><option value="n">Per night</option><option value="t">Total for the whole stay</option></select></label>
+    <label><span id="f_rl">Rate per night</span><input id="f_rate" type="number" step="0.01" value="${+Number(stay.rate_per_night || 0).toFixed(2)}" ${!canPrice && edit ? "disabled" : ""}></label>
+    <div class="full muted" id="f_rh"></div>
     <label>Currency<select id="f_cur">${["EGP", "USD", "EUR"].map((x) => `<option ${res.currency === x ? "selected" : ""}>${x}</option>`).join("")}</select></label>
     <label>Status<select id="f_status">${["confirmed", "in_house", "departed", "cancelled", "no_show"].map((x) => `<option ${res.status === x ? "selected" : ""}>${x}</option>`).join("")}</select></label>
     <label>Group / agency name<input id="f_grp" value="${esc(res.group_name || "")}"></label>
@@ -490,6 +494,10 @@ function bookingForm(ctx) {
   if (!dlg.open) dlg.showModal();
   const info = () => { const c = document.querySelectorAll(".gb").length; $("#paxinfo").textContent = `${c} of max ${maxPax($("#f_room").value)} guests`; };
   info();
+  const nts = () => Math.max(1, dayDiff($("#f_ci").value, $("#f_co").value) || 1);
+  const rh = () => { const t = $("#f_rm").value === "t", v = +$("#f_rate").value || 0; $("#f_rh").textContent = t ? `${fx(v)} for ${nts()} night(s) = ${fx(v / nts())} per night` : `${fx(v)} x ${nts()} night(s) = ${fx(v * nts())} total`; };
+  $("#f_rm").onchange = () => { const t = $("#f_rm").value === "t", v = +$("#f_rate").value || 0, o = t ? "n" : "t"; $("#f_rl").textContent = t ? "Total for the stay" : "Rate per night"; $("#f_rate").value = +(t ? v * nts() : v / nts()).toFixed(2); rh(); };
+  ["f_rate", "f_ci", "f_co"].forEach((i) => ($("#" + i).oninput = rh)); rh();
   $("#f_room").onchange = info;
   $("#addg").onclick = () => {
     const c = document.querySelectorAll(".gb").length;
@@ -536,7 +544,7 @@ async function saveBooking(ctx) {
   const rdata = { source_id: +$("#f_src").value, status: $("#f_status").value, currency: $("#f_cur").value,
     group_name: $("#f_grp").value || null, notes: $("#f_notes").value || null };
   const sdata = { room_id: roomId, check_in: ci, check_out: co, guests_count: blocks.length };
-  if (!$("#f_rate").disabled) sdata.rate_per_night = +$("#f_rate").value || 0;
+  if (!$("#f_rate").disabled) { const v = +$("#f_rate").value || 0; sdata.rate_per_night = $("#f_rm").value === "t" ? Math.round((v / dayDiff(ci, co)) * 1e4) / 1e4 : v; }
 
   let resId, stayId;
   if (edit) {
@@ -667,7 +675,7 @@ function finModel(D, from, to) {
     day(e.expense_date).exp += v; M.expAll += v; M.expByCat[c.name] = (M.expByCat[c.name] || 0) + v; M.expKind[c.kind] = (M.expKind[c.kind] || 0) + v;
   }
   M.cosExp = M.expKind.cost_of_sales || 0; M.capex = M.expKind.capex || 0; M.inv = M.expKind.inventory || 0;
-  M.cosFood = 0; for (const m of D.stk || []) { if (!["sale", "waste", "count"].includes(m.reason)) continue; const d = ldate(m.created_at); if (d < from || d > to) continue; M.cosFood += -Number(m.qty) * Number(m.unit_cost || 0); }
+  const ik = Object.fromEntries((P.ings || []).map((g) => [g.id, g.kind])); M.cosFood = 0; for (const m of D.stk || []) { if (!["sale", "waste", "count"].includes(m.reason) || ik[m.ingredient_id] === "supply") continue; const d = ldate(m.created_at); if (d < from || d > to) continue; M.cosFood += -Number(m.qty) * Number(m.unit_cost || 0); }
   M.opex = M.expAll - M.cosExp - M.capex - M.inv;
   M.cos = M.cosOut + M.cosExp + M.cosFood; M.grossProfit = M.netRev - M.cos; M.opProfit = M.grossProfit - M.opex;
   M.netCash = M.cashIn - M.refunds - M.expAll;
@@ -802,7 +810,7 @@ window.voidExp = async (id) => { const reason = prompt("Reason for voiding this 
 
 // ---------- Admin ----------
 async function renderAdmin() {
-  await loadRefs();
+  await loadRefs(); S.guestInfo = ((await sb.from("settings").select("value").eq("key", "guest_info").maybeSingle()).data || {}).value || {};
   const room = (r) => `<tr><td><input value="${esc(r.number)}" id="rn${r.id}" size="6"></td>
     <td><input type="number" min="1" value="${r.max_pax || 2}" id="rp${r.id}" style="width:70px"></td>
     <td><input value="${esc(r.notes || "")}" id="rd${r.id}" placeholder="bed layout, view, balcony..." style="width:100%"></td>
@@ -835,6 +843,7 @@ async function renderAdmin() {
       <button onclick="saveDesk('${c}')">Save</button><span class="muted">${r.fetched_at ? "updated " + new Date(r.fetched_at).toLocaleString() : ""}</span></div>`; }).join("")}
     <button onclick="refreshLive()">Refresh live rates now</button>
     <p class="muted">The desk rate, when filled, is used for all new bills and payments. Leave it empty to follow the live rate. Each payment keeps the rate it was made at.</p></div></div>
+    <div class="list"><h3>Guest page (room QR codes)</h3><div style="padding:10px">${guestAdminHtml()}</div></div>
     <div class="list"><h3>Visa surcharge</h3><div class="bar" style="padding:10px"><input id="visa" type="number" step="0.1" style="width:90px" value="${S.visaPct}"> % <button onclick="saveVisa()">Save</button></div></div>
     <p class="muted">A room or source that already has bookings can't be deleted. Untick Active instead and it disappears from new bookings but keeps its history.</p>`;
 }
@@ -927,7 +936,7 @@ async function renderPOS() {
     ${P.shift ? `<span class="muted">Shift open since ${new Date(P.shift.opened_at).toLocaleTimeString()} - float ${fx(num(P.shift.opening_float))}</span><button onclick="closeShift()">Close shift</button>` : `<span style="color:var(--bad)">No shift open: you can take orders, but open a shift before taking payment.</span><button class="hot" onclick="openShift()">Open shift</button>`}
     <button class="hot" onclick="newRoomService()">+ Room service</button></div>
     <div class="tgrid">${P.tables.filter((t) => t.active).map((t) => { const o = bytable[t.id]; return `<button class="tbtn ${o ? "busy" : ""}" onclick="openTable(${t.id})"><b>${esc(t.name)}</b><br><span class="muted">${o ? fx(tot(o)) + " EGP" : esc(t.area || "free")}</span></button>`; }).join("") || '<p class="muted">No tables yet. A manager adds them in Restaurant setup.</p>'}</div>
-    ${rsOrders.length ? `<div class="list"><h3>Open room service orders</h3>${rsOrders.map((o) => `<div class="r" onclick="openOrder(${o.id})"><b>${esc(o.note || "Room service")}</b><span class="sp"></span>${fx(tot(o))} EGP</div>`).join("")}</div>` : ""}`;
+    ${rsOrders.length ? `<div class="list"><h3>Open room service orders</h3>${rsOrders.map((o) => `<div class="r" onclick="openOrder(${o.id})"><b>${esc(o.note || "Room service")}</b>${o.pay_mode ? `<span class="chip" style="background:#fde68a">${o.pay_mode === "now" ? "PAY ON SPOT" : "TO ROOM"}</span>` : ""}<span class="sp"></span>${fx(tot(o))} EGP</div>`).join("")}</div>` : ""}`;
 }
 window.openShift = async () => {
   const v = prompt("Cash float in the till right now (EGP)?", "0"); if (v === null) return;
@@ -979,7 +988,7 @@ async function renderOrder() {
   const hasNew = live.some((i) => i.status === "new");
   const menu = P.items.filter((i) => i.active && i.category_id === P.cat).map((i) => { const vs = P.vars.filter((v) => v.item_id === i.id && v.active); if (!vs.length) return "";
     return `<button class="mbtn" onclick="pickItem(${i.id})">${esc(i.name)}${i.name_ar ? `<br><span class="muted" dir="rtl">${esc(i.name_ar)}</span>` : ""}<br><span class="muted">${vs.length > 1 ? "from " : ""}${fx(Math.min(...vs.map((v) => num(v.price))))}</span></button>`; }).join("");
-  $("#main").innerHTML = `<div class="bar"><button onclick="backToTables()">&larr; Tables</button><b>${esc(tname || "Order")}</b><span class="muted">order #${o.id}</span><span class="sp"></span>
+  $("#main").innerHTML = `<div class="bar"><button onclick="backToTables()">&larr; Tables</button><b>${esc(tname || "Order")}</b><span class="muted">order #${o.id}</span>${o.pay_mode ? `<span class="chip" style="background:#fde68a">Guest chose: ${o.pay_mode === "now" ? "PAY ON SPOT (cash)" : "CHARGE TO ROOM"}</span>` : ""}<span class="sp"></span>
     <button onclick="printBill(false)">Print bill</button><button class="bad" onclick="cancelOrder()">Cancel order</button></div>
     <div class="pos2"><div><div class="bar">${cats.map((c) => `<button class="tab ${c.id === P.cat ? "on" : ""}" onclick="P.cat=${c.id};renderOrder()">${esc(c.name)}</button>`).join("") || '<span class="muted">No menu yet. A manager sets it up in Restaurant setup.</span>'}</div><div class="mgrid">${menu}</div></div>
     <div class="list ticket"><h3>Order</h3>${live.map((i) => `<div class="tl ${i.status}"><div style="flex:1"><b>${i.qty}&times; ${esc(i.item_name)}</b> <span class="muted">${i.variant_name !== "Regular" ? esc(i.variant_name) : ""}</span>
@@ -1090,22 +1099,22 @@ async function renderRSetup() {
       ${inp("in" + i.id, i.name, 'placeholder="Name"')}${inp("ia" + i.id, i.name_ar, 'placeholder="Arabic name" dir="rtl"')}${catSel("ic" + i.id, i.category_id)}<label>${chk("iv" + i.id, i.active)} on menu</label>
       <button onclick="saveItem(${i.id})">Save</button><button class="bad" onclick="delItem(${i.id})">Delete</button></div>
       ${vs.map((v) => `<div class="bar" style="margin:4px 0 0 24px">${inp("vn" + v.id, v.name, 'style="width:130px"')}<input id="vp${v.id}" type="number" step="0.01" min="0" value="${v.price}" style="width:90px"> EGP<label>${chk("vv" + v.id, v.active)} on</label>
-        <button onclick="saveVar(${v.id})">Save</button><button onclick="editRecipe(${v.id})">Recipe${recipeCount(v.id)}</button><button class="bad" onclick="delVar(${v.id})">x</button></div>`).join("")}
+        <button onclick="saveVar(${v.id})">Save</button><button onclick="editRecipe(${v.id})">${recipeCount(v.id) ? "Recipe" + recipeCount(v.id) : "Add recipe (optional)"}</button><button class="bad" onclick="delVar(${v.id})">x</button></div>`).join("")}
       <div class="bar" style="margin:4px 0 0 24px"><input id="nvn${i.id}" placeholder="Size / variant (Small, Large...)" style="width:200px"><input id="nvp${i.id}" type="number" step="0.01" min="0" placeholder="Price" style="width:90px"><button onclick="addVar(${i.id})">Add size</button></div></div>`; };
   $("#main").innerHTML = `<p class="muted">Everything the restaurant needs is set here. Changing a price affects new orders only; orders already taken keep the price they were taken at.</p>
     <div class="list"><h3>Service and receipts</h3><div class="bar" style="padding:10px"><label>Service charge % <input id="cs_pct" type="number" step="0.5" min="0" value="${P.cfg.pct}" style="width:80px"></label>
       <label>${chk("cs_rs", P.cfg.rs)} also on room service</label><label>Receipt title <input id="cs_h" value="${esc(P.cfg.header)}"></label><button class="hot" onclick="saveCfg()">Save</button></div></div>
     <div class="list"><h3>Tables</h3><div style="padding:10px">${P.tables.map((t) => `<div class="bar" style="margin:0 0 6px">${inp("tb" + t.id, t.name)}${inp("ta" + t.id, t.area, 'placeholder="Area (indoor, terrace)"')}<label>${chk("tc" + t.id, t.active)} active</label><button onclick="saveTable(${t.id})">Save</button><button class="bad" onclick="delRowP('pos_tables',${t.id})">Delete</button></div>`).join("")}
-      <div class="bar"><input id="nt_n" placeholder="New table name"><input id="nt_a" placeholder="Area"><button class="hot" onclick="addTable()">Add table</button><span class="sp"></span><input id="nt_k" type="number" min="1" placeholder="How many" style="width:100px"><button onclick="addTables()">Add tables 1..N</button></div></div></div>
+      <div class="bar"><input id="nt_n" placeholder="New table name"><input id="nt_a" placeholder="Area"><button class="hot" onclick="addTable()">Add table</button></div><div class="bar" style="padding:0 0 4px"><span class="muted">or many at once:</span><input id="nt_k" type="number" min="1" placeholder="How many" style="width:100px"><button onclick="addTables()">Add tables 1..N</button></div></div></div>
     <div class="list"><h3>Menu categories</h3><div style="padding:10px">${P.cats.map((c) => `<div class="bar" style="margin:0 0 6px">${inp("cn" + c.id, c.name)}${inp("ca" + c.id, c.name_ar, 'placeholder="Arabic" dir="rtl"')}<input id="cso${c.id}" type="number" value="${c.sort}" style="width:70px" title="Order"><label>${chk("cv" + c.id, c.active)} active</label><button onclick="saveCat(${c.id})">Save</button><button class="bad" onclick="delRowP('pos_categories',${c.id})">Delete</button></div>`).join("")}
       <div class="bar"><input id="nc_n" placeholder="New category (Hot drinks, Meals...)"><input id="nc_a" placeholder="Arabic" dir="rtl"><button class="hot" onclick="addCat()">Add category</button></div></div></div>
     <div class="list"><h3>Menu items, sizes and prices</h3><div style="padding:10px">${P.cats.map((c) => `<h4 style="margin:10px 0 0">${esc(c.name)}</h4>${P.items.filter((i) => i.category_id === c.id).map(itemBlock).join("") || '<span class="muted">No items</span>'}`).join("") || '<span class="muted">Add a category first.</span>'}
       ${P.cats.length ? `<h4>Add item</h4><div class="bar">${catSel("ni_c", null)}<input id="ni_n" placeholder="Item name"><input id="ni_a" placeholder="Arabic name" dir="rtl"><input id="ni_p" type="number" step="0.01" min="0" placeholder="Price" style="width:90px"><button class="hot" onclick="addItem()">Add item</button></div><p class="muted">After adding, use "Add size" for more sizes (Small, Large) and "Recipe" to link ingredients so stock goes down when it sells.</p>` : ""}</div></div>
     <div class="list"><h3>Extras and add-ons</h3><div style="padding:10px">${P.extras.map((e) => `<div class="bar" style="margin:0 0 6px">${inp("en" + e.id, e.name)}${inp("ea" + e.id, e.name_ar, 'placeholder="Arabic" dir="rtl"')}<input id="ep${e.id}" type="number" step="0.01" min="0" value="${e.price}" style="width:80px">${catSel("ec" + e.id, e.category_id, true)}<label>${chk("ev" + e.id, e.active)} on</label><button onclick="saveExtra(${e.id})">Save</button><button class="bad" onclick="delRowP('pos_extras',${e.id})">Delete</button></div>`).join("")}
       <div class="bar"><input id="ne_n" placeholder="Extra (extra shot, no sugar, cheese...)"><input id="ne_a" placeholder="Arabic" dir="rtl"><input id="ne_p" type="number" step="0.01" min="0" placeholder="Price" style="width:80px"><button class="hot" onclick="addExtra()">Add extra</button></div></div></div>
-    <div class="list"><h3>Ingredients (for stock and recipes)</h3><div style="padding:10px;overflow:auto">${ing.map((g) => `<div class="bar" style="margin:0 0 6px">${inp("gn" + g.id, g.name)}<input id="gu${g.id}" value="${esc(g.unit)}" style="width:70px" title="Unit"><input id="gr${g.id}" type="number" step="0.001" value="${g.reorder_level}" style="width:90px" title="Reorder level"><input id="gc${g.id}" type="number" step="0.0001" value="${g.cost_per_unit}" style="width:90px" title="Cost per unit"><label>${chk("gv" + g.id, g.active)} active</label><button onclick="saveIng(${g.id})">Save</button><button class="bad" onclick="delRowP('ingredients',${g.id})">Delete</button></div>`).join("")}
-      <div class="bar"><input id="ng_n" placeholder="Ingredient (coffee beans, milk...)"><input id="ng_u" placeholder="Unit (kg, l, pc)" style="width:90px"><input id="ng_r" type="number" step="0.001" placeholder="Reorder at" style="width:100px"><input id="ng_c" type="number" step="0.0001" placeholder="Cost / unit" style="width:100px"><button class="hot" onclick="addIng()">Add ingredient</button></div>
-      <p class="muted">Columns: name, unit, reorder level (low-stock alert), cost per unit. Cost updates itself from each purchase you record.</p></div></div>`;
+    <div class="list"><h3>Stock items: ingredients and supplies</h3><div style="padding:10px;overflow:auto">${ing.map((g) => `<div class="bar" style="margin:0 0 6px">${inp("gn" + g.id, g.name)}<select id="gk${g.id}"><option value="food" ${g.kind !== "supply" ? "selected" : ""}>Food / drink</option><option value="supply" ${g.kind === "supply" ? "selected" : ""}>Supply (cleaning...)</option></select><input id="gu${g.id}" value="${esc(g.unit)}" style="width:70px" title="Unit"><input id="gr${g.id}" type="number" step="0.001" value="${g.reorder_level}" style="width:90px" title="Reorder level"><input id="gc${g.id}" type="number" step="0.0001" value="${g.cost_per_unit}" style="width:90px" title="Cost per unit"><label>${chk("gv" + g.id, g.active)} active</label><button onclick="saveIng(${g.id})">Save</button><button class="bad" onclick="delRowP('ingredients',${g.id})">Delete</button></div>`).join("")}
+      <div class="bar"><input id="ng_n" placeholder="Item (coffee beans, tea bags, detergent...)"><select id="ng_k"><option value="food">Food / drink</option><option value="supply">Supply (cleaning...)</option></select><input id="ng_u" placeholder="Unit (kg, l, pc)" style="width:90px"><input id="ng_r" type="number" step="0.001" placeholder="Reorder at" style="width:100px"><input id="ng_c" type="number" step="0.0001" placeholder="Cost / unit" style="width:100px"><button class="hot" onclick="addIng()">Add ingredient</button></div>
+      <p class="muted">Food / drink items go into recipes and count as food cost. Supplies (cleaning bottles, napkins, gas...) are stock you only track and buy: their purchase is booked as an ordinary expense. Columns: name, type, unit, reorder level (low-stock alert), cost per unit. Cost updates itself from each purchase.</p></div></div>`;
 }
 const recipeRows = {}; const recipeCount = (vid) => (P.rec && P.rec[vid]) ? ` (${P.rec[vid]})` : "";
 const doneP = (r) => { if (r.error) alert(/foreign key|violates/i.test(r.error.message) ? "It is used by orders or stock, so it can't be deleted. Untick it instead." : r.error.message); else renderRSetup(); };
@@ -1129,11 +1138,11 @@ window.saveVar = async (id) => doneP(await sb.from("pos_variants").update({ name
 window.delVar = async (id) => { if (!confirm("Delete this size?")) return; doneP(await sb.from("pos_variants").delete().eq("id", id)); };
 window.addExtra = async () => { const n = g$("ne_n").value.trim(); if (!n) return; doneP(await sb.from("pos_extras").insert({ name: n, name_ar: g$("ne_a").value.trim() || null, price: num(g$("ne_p").value) })); };
 window.saveExtra = async (id) => doneP(await sb.from("pos_extras").update({ name: g$("en" + id).value.trim(), name_ar: g$("ea" + id).value.trim() || null, price: num(g$("ep" + id).value), category_id: g$("ec" + id).value ? +g$("ec" + id).value : null, active: g$("ev" + id).checked }).eq("id", id));
-window.addIng = async () => { const n = g$("ng_n").value.trim(); if (!n) return; doneP(await sb.from("ingredients").insert({ name: n, unit: g$("ng_u").value.trim() || "kg", reorder_level: num(g$("ng_r").value), cost_per_unit: num(g$("ng_c").value) })); };
-window.saveIng = async (id) => doneP(await sb.from("ingredients").update({ name: g$("gn" + id).value.trim(), unit: g$("gu" + id).value.trim() || "kg", reorder_level: num(g$("gr" + id).value), cost_per_unit: num(g$("gc" + id).value), active: g$("gv" + id).checked }).eq("id", id));
+window.addIng = async () => { const n = g$("ng_n").value.trim(); if (!n) return; doneP(await sb.from("ingredients").insert({ name: n, kind: g$("ng_k").value, unit: g$("ng_u").value.trim() || "kg", reorder_level: num(g$("ng_r").value), cost_per_unit: num(g$("ng_c").value) })); };
+window.saveIng = async (id) => doneP(await sb.from("ingredients").update({ name: g$("gn" + id).value.trim(), kind: g$("gk" + id).value, unit: g$("gu" + id).value.trim() || "kg", reorder_level: num(g$("gr" + id).value), cost_per_unit: num(g$("gc" + id).value), active: g$("gv" + id).checked }).eq("id", id));
 window.editRecipe = async (vid) => {
   const cur = (await sb.from("recipes").select("*").eq("variant_id", vid)).data || []; const v = P.vars.find((x) => x.id === vid), it = P.items.find((x) => x.id === v.item_id);
-  const ings = P.ings.filter((g) => g.active);
+  const ings = P.ings.filter((g) => g.active && g.kind !== "supply");
   const rowH = (iid, q) => `<div class="bar rr" style="margin:4px 0"><select class="ri">${ings.map((g) => `<option value="${g.id}" ${g.id === iid ? "selected" : ""}>${esc(g.name)} (${esc(g.unit)})</option>`).join("")}</select><input class="rq" type="number" step="0.0001" min="0" value="${q ?? ""}" placeholder="Qty" style="width:100px"><button onclick="this.parentNode.remove()">x</button></div>`;
   if (!ings.length) return alert("Add ingredients first (below on this page).");
   const p = popup(`<h3 style="margin-top:0">Recipe: ${esc(it.name)} - ${esc(v.name)}</h3><p class="muted">How much of each ingredient one portion uses (in the ingredient's unit).</p><div id="rrows">${cur.map((r) => rowH(r.ingredient_id, r.qty)).join("")}</div>
@@ -1155,12 +1164,12 @@ async function renderStock() {
   const lv = (await sb.from("stock_levels").select("*").order("name")).data || []; let body = "";
   const opts = P.ings.filter((g) => g.active).map((g) => `<option value="${g.id}">${esc(g.name)} (${esc(g.unit)})</option>`).join("");
   if (v === "levels") {
-    body = tbl("stock_levels", ["Ingredient", "Unit", "On hand", "Reorder at", "Cost / unit", "Value EGP", "Status"], lv.filter((x) => x.active).map((x) => [x.name, x.unit, num(x.on_hand).toFixed(3), x.reorder_level, num(x.cost_per_unit).toFixed(2), fx(num(x.on_hand) * num(x.cost_per_unit)), num(x.on_hand) <= num(x.reorder_level) ? "LOW - reorder" : "ok"]),
-      ["Total value", "", "", "", "", fx(lv.filter((x) => x.active).reduce((a, x) => a + Math.max(0, num(x.on_hand)) * num(x.cost_per_unit), 0)), ""]);
+    body = tbl("stock_levels", ["Item", "Type", "Unit", "On hand", "Reorder at", "Cost / unit", "Value EGP", "Status"], lv.filter((x) => x.active).map((x) => [x.name, x.kind === "supply" ? "supply" : "food", x.unit, num(x.on_hand).toFixed(3), x.reorder_level, num(x.cost_per_unit).toFixed(2), fx(num(x.on_hand) * num(x.cost_per_unit)), num(x.on_hand) <= num(x.reorder_level) ? "LOW - reorder" : "ok"]),
+      ["Total value", "", "", "", "", "", fx(lv.filter((x) => x.active).reduce((a, x) => a + Math.max(0, num(x.on_hand)) * num(x.cost_per_unit), 0)), ""]);
   } else if (v === "purchase") {
     const rec = (await sb.from("pos_purchases").select("*").order("id", { ascending: false }).limit(30)).data || [];
     body = `<div class="list"><h3>Record a supplier purchase</h3><div style="padding:10px"><div class="bar"><label>Date <input type="date" id="pu_d" value="${iso(new Date())}"></label><label>Supplier <input id="pu_s"></label><label>Paid by <select id="pu_m"><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="visa">Card</option><option value="wallet">Wallet</option></select></label></div>
-      <div id="pu_rows"></div><button onclick="addPuRow()">+ Line</button><div class="bar" style="margin-top:10px"><button class="hot" onclick="savePurchase()">Save purchase</button></div>
+      ${opts ? "" : '<p style="color:var(--bad)">No stock items yet. Go to <b>Restaurant setup</b> &rarr; <b>Stock items</b> and add what you buy (coffee beans, tea bags, cleaning liquid...), then come back.</p>'}<div id="pu_rows"></div><button onclick="addPuRow()">+ Line</button><div class="bar" style="margin-top:10px"><button class="hot" onclick="savePurchase()">Save purchase</button></div>
       <p class="muted">Enter what you paid for each ingredient. Stock goes up, the ingredient's cost updates, and the payment is recorded as a stock purchase (cash out, but not a loss: food cost is counted when the stock is used).</p></div></div>` +
       tbl("recent_purchases", ["Date", "Supplier", "Paid by", "Total EGP"], rec.map((r) => [r.purchase_date, r.supplier || "", r.method, fx(num(r.total_cost))]));
     setTimeout(addPuRow, 0);
@@ -1204,7 +1213,7 @@ function restaurantReport(D, from, to, rangeBar) {
   const byW = {}; os.forEach((o) => { const w = staff(o.opened_by) || "?"; byW[w] = byW[w] || { n: 0, a: 0 }; byW[w].n++; byW[w].a += ordTotal(o, oi[o.id] || []); });
   const pays = (D.posP || []).filter((p) => inR(p.created_at)), pm = {}; pays.forEach((p) => { const k = p.method + " " + p.currency; pm[k] = pm[k] || { a: 0, e: 0 }; pm[k].a += num(p.amount); pm[k].e += num(p.amount) * num(p.rate_to_egp); });
   const adj = (D.posI || []).filter((i) => inR(i.created_at) && (i.comp || (i.status === "void" && i.void_reason && !/removed before/.test(i.void_reason))));
-  const sm = (D.stk || []).filter((m) => ["sale", "waste", "count"].includes(m.reason) && inR(m.created_at)); const cogs = { sale: 0, waste: 0, count: 0 }; sm.forEach((m) => (cogs[m.reason] += -num(m.qty) * num(m.unit_cost)));
+  const ikk = Object.fromEntries((P.ings || []).map((g) => [g.id, g.kind])); const sm = (D.stk || []).filter((m) => ["sale", "waste", "count"].includes(m.reason) && ikk[m.ingredient_id] !== "supply" && inR(m.created_at)); const cogs = { sale: 0, waste: 0, count: 0 }; sm.forEach((m) => (cogs[m.reason] += -num(m.qty) * num(m.unit_cost)));
   const sh = (D.shifts || []).filter((s) => s.closed_at && inR(s.closed_at));
   return rangeBar + `<p class="muted">Orders count on the day they were paid or charged to a room. Amounts in EGP and include service charge.</p>` +
     tbl("restaurant_summary", ["Measure", "Value"], [["Orders", os.length], ["Sales (with service)", fx(sales)], ["of which service charge", fx(svc)], ["Discounts given", fx(disc)], ["Average per order", fx(os.length ? sales / os.length : 0)], ["Food cost: ingredients sold", fx(cogs.sale)], ["Food cost: waste", fx(cogs.waste)], ["Stock count variance (loss +, gain -)", fx(cogs.count)], ["Food cost % of sales", pct(cogs.sale + cogs.waste + cogs.count, sales)]]) +
@@ -1215,6 +1224,54 @@ function restaurantReport(D, from, to, rangeBar) {
     tbl("comps_and_voids", ["When", "Order", "Item", "Qty", "Type", "Reason", "Approved by"], adj.map((i) => [new Date(i.created_at).toLocaleString(), i.order_id, i.item_name, i.qty, i.comp ? "comp" : "void", (i.void_reason || "").replace(/^COMP: /, ""), staff(i.approved_by)])) +
     tbl("shift_cash_counts", ["Closed", "Cashier", "Float", "Expected", "Counted", "Over / short"], sh.map((s) => [new Date(s.closed_at).toLocaleString(), staff(s.user_id), fx(num(s.opening_float)), fx(num(s.expected_cash)), fx(num(s.counted_cash)), fx(num(s.counted_cash) - num(s.expected_cash))]));
 }
+
+// ======================= Guest requests (QR page) =======================
+const GI = [["breakfast", "Breakfast time (e.g. 7:00 - 10:30, restaurant)"], ["checkout", "Check-out time (e.g. 12:00)"], ["wifi_name", "Wi-Fi name"], ["wifi_pass", "Wi-Fi password"], ["phone", "Hotel / reception phone"]];
+function guestUrl(tok) { return location.origin + location.pathname.replace(/[^/]*$/, "") + "guest.html?r=" + tok; }
+function guestAdminHtml() {
+  const g = S.guestInfo || {};
+  return `<div class="form">${GI.map(([k, l]) => `<label>${l}<input id="gi_${k}" value="${esc(g[k] || "")}"></label>`).join("")}<label class="full">House rules (shown to the guest)<textarea id="gi_rules" rows="3">${esc(g.rules || "")}</textarea></label></div>
+    <div class="bar" style="margin-top:8px"><button class="hot" onclick="saveGuestInfo()">Save guest page info</button><button onclick="printQR()">Print QR codes for all rooms</button></div>
+    <p class="muted">Each room has one permanent QR. It only works while a guest is booked in that room, so you never need to reprint it between guests. If a QR is ever misused, use "New QR" for that room (then reprint it).</p>
+    <table style="width:100%">${S.allRooms.map((r) => `<tr><td>Room ${esc(r.number)}</td><td><a href="${esc(guestUrl(r.qr_token))}" target="_blank">open guest page</a></td><td><button onclick="regenQR(${r.id})">New QR</button></td></tr>`).join("")}</table>`;
+}
+window.saveGuestInfo = async () => { const v = {}; GI.forEach(([k]) => (v[k] = $("#gi_" + k).value.trim())); v.rules = $("#gi_rules").value.trim(); S.guestInfo = v; const { error } = await sb.from("settings").upsert({ key: "guest_info", value: v }); alert(error ? error.message : "Saved."); };
+window.regenQR = async (id) => { if (!confirm("The old QR of this room stops working at once. Continue?")) return; const { error } = await sb.rpc("regen_room_qr", { room: id }); error ? alert(error.message) : renderAdmin(); };
+window.printQR = () => {
+  const hotel = "Hotel"; const w = window.open("", "_blank"); if (!w) return alert("Allow pop-ups to print.");
+  const cards = S.allRooms.filter((r) => r.active).map((r) => { const q = qrcode(0, "M"); q.addData(guestUrl(r.qr_token)); q.make();
+    return `<div class="c"><div style="font-size:26px;font-weight:700">Room ${esc(r.number)}</div>${q.createSvgTag({ cellSize: 6, margin: 0 })}<div>Scan for room info and room service</div><div dir="rtl">امسح للحصول على معلومات الغرفة وخدمة الغرف</div></div>`; }).join("");
+  w.document.write(`<html><head><meta charset="utf-8"><style>body{font:14px Arial;margin:10mm}.c{display:inline-block;width:62mm;margin:4mm;padding:4mm;border:1px dashed #999;text-align:center;page-break-inside:avoid}.c svg{width:48mm;height:48mm;margin:3mm 0}</style></head><body>${cards}</body></html>`);
+  w.document.close(); w.focus(); setTimeout(() => w.print(), 400);
+};
+let reqTimer = null;
+function startReqPoll() { if (reqTimer) return; pollReq(); reqTimer = setInterval(pollReq, 20000); }
+function beep() { try { const c = new (window.AudioContext || window.webkitAudioContext)(), o = c.createOscillator(); o.connect(c.destination); o.frequency.value = 880; o.start(); setTimeout(() => { o.stop(); c.close(); }, 350); } catch (e) {} }
+async function pollReq() {
+  if (!S.me || S.me.role === "waiter") return;
+  const { data } = await sb.from("guest_requests").select("id").eq("status", "new"); if (!data) return;
+  const n = data.length; if (n > (S.reqN || 0)) beep();
+  const changed = n !== S.reqN; S.reqN = n;
+  const b = $("#reqtab"); if (b) b.textContent = "Requests" + (n ? " (" + n + ")" : "");
+  if (changed && S.tab === "requests") renderRequests();
+}
+async function renderRequests() {
+  const { data, error } = await sb.from("guest_requests").select("*").order("id", { ascending: false }).limit(60); if (error) return ($("#main").innerHTML = '<p class="muted">' + esc(error.message) + "</p>");
+  const rn = Object.fromEntries((S.allRooms || []).map((r) => [r.id, r.number]));
+  S.reqN = data.filter((x) => x.status === "new").length; const b = $("#reqtab"); if (b) b.textContent = "Requests" + (S.reqN ? " (" + S.reqN + ")" : "");
+  const lines = (g) => g.kind === "food" ? (g.items || []).map((i) => `${i.qty} x ${esc(i.name)}${i.note ? ` <span class="muted">(${esc(i.note)})</span>` : ""}`).join("<br>") : (g.items || []).map((i) => esc(i.label)).join(", ");
+  const total = (g) => g.kind === "food" ? (g.items || []).reduce((a, i) => a + i.qty * Number(i.unit || 0), 0) : 0;
+  const card = (g) => `<div class="list" style="padding:10px"><div class="bar" style="margin:0"><b>Room ${esc(rn[g.room_id] || "?")}</b><span class="muted">${new Date(g.created_at).toLocaleString()}</span><span class="chip ${g.status}">${g.status}</span><span class="sp"></span>
+    ${g.kind === "food" ? `<b>${fx(total(g))} EGP</b><span class="chip" style="background:#fde68a">${g.pay_mode === "now" ? "pay on the spot (cash to restaurant)" : "charge to room bill"}</span>` : '<span class="chip">amenities</span>'}</div>
+    <div style="margin:6px 0">${lines(g)}${g.note ? `<div class="muted">Note: ${esc(g.note)}</div>` : ""}</div>
+    ${g.status === "new" ? `<button class="hot" onclick="acceptReq(${g.id})">Accept${g.kind === "food" ? " and send to restaurant" : ""}</button> <button class="bad" onclick="rejectReq(${g.id})">Reject</button>`
+      : g.status === "accepted" ? (g.kind === "amenity" ? `<button onclick="doneReq(${g.id})">Mark done</button>` : '<span class="muted">With the restaurant. It completes when the order is paid or charged to the room.</span> <button onclick="doneReq(' + g.id + ')">Mark done</button>') : g.reject_reason ? `<span class="muted">${esc(g.reject_reason)}</span>` : ""}</div>`;
+  const open = data.filter((g) => ["new", "accepted"].includes(g.status)), old = data.filter((g) => !["new", "accepted"].includes(g.status));
+  $("#main").innerHTML = `<div class="bar"><b>Guest requests</b><span class="muted">refreshes by itself every 20 seconds</span></div>${open.map(card).join("") || '<p class="muted">No open requests.</p>'}${old.length ? `<h4>Recent</h4>${old.slice(0, 20).map(card).join("")}` : ""}`;
+}
+window.acceptReq = async (id) => { const { error } = await sb.rpc("accept_guest_request", { rid: id }); error ? alert(error.message) : renderRequests(); };
+window.rejectReq = async (id) => { const why = prompt("Reason shown to the guest (e.g. kitchen closed):", ""); if (why === null) return; const { error } = await sb.rpc("reject_guest_request", { rid: id, why }); error ? alert(error.message) : renderRequests(); };
+window.doneReq = async (id) => { const { error } = await sb.rpc("complete_guest_request", { rid: id }); error ? alert(error.message) : renderRequests(); };
 
 const friendly = (e) => /no_overlap|conflicting/i.test(e.message) ? "That room is already booked for some of these nights." : e.message;
 

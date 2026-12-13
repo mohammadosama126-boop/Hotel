@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Room</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+:root{--ink:#1f2933;--quiet:#6b7280;--line:#e5e7eb;--hot:#2563eb;--bad:#b91c1c}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.45 system-ui,Arial,sans-serif;color:var(--ink);background:#f3f4f6;padding-bottom:90px}
+.wrap{max-width:560px;margin:0 auto;padding:12px}
+.top{display:flex;align-items:center;gap:8px}.top h1{font-size:20px;margin:0;flex:1}
+button{font:inherit;padding:10px 14px;border:1px solid #d1d5db;border-radius:10px;background:#fff}
+button.hot{background:var(--hot);color:#fff;border-color:var(--hot)}button.big{width:100%;margin:6px 0;padding:14px;font-size:17px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px;margin:10px 0}
+.card h3{margin:0 0 6px;font-size:15px;color:var(--quiet);font-weight:600}
+.muted{color:var(--quiet)}.bad{color:var(--bad)}
+.tabs{display:flex;gap:6px;overflow:auto;margin:8px 0}.tabs button{white-space:nowrap}.tabs button.on{background:#dbeafe;border-color:var(--hot)}
+.item{display:flex;gap:8px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}.item:first-child{border-top:0}.item .n{flex:1}
+.bar{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--line);padding:10px}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:flex-end}.sheet>div{background:#fff;width:100%;max-width:560px;margin:0 auto;border-radius:16px 16px 0 0;padding:16px;max-height:85vh;overflow:auto}
+label.row{display:flex;gap:8px;align-items:center;padding:6px 0}input[type=text],textarea,input[type=number]{font:inherit;width:100%;padding:10px;border:1px solid #d1d5db;border-radius:8px}
+.chip{display:inline-block;padding:2px 10px;border-radius:12px;background:#e5e7eb;font-size:13px}
+.chip.accepted{background:#dbeafe}.chip.done{background:#bbf7d0}.chip.rejected{background:#fecaca}
+</style>
+</head>
+<body>
+<div class="wrap" id="app"><p class="muted">Loading...</p></div>
+<script>
+const SUPABASE_URL = "https://egagbrivgnztdybsgujk.supabase.co";
+const SUPABASE_KEY = "sb_publishable_g8puYymcp46jCbmpDX6BuA_hP8rGPvO";
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const fx = (n) => Number(n).toLocaleString("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const tok = new URLSearchParams(location.search).get("r") || "";
+let LANG = localStorage.getItem("g_lang") || ((navigator.language || "").startsWith("ar") ? "ar" : "en");
+const T = {
+  en: { room: "Room", desc: "Your room", bf: "Breakfast", co: "Check-out", wifi: "Wi-Fi", pass: "Password", phone: "Reception", rules: "House rules", order: "Order food & drinks", amen: "Request cleaning, towels or amenities", my: "Your requests",
+    notavail: "Room service is not available for this room right now. Please contact reception.", bad: "This code is not valid. Please contact reception.", back: "Back", add: "Add", qty: "Quantity", note: "Note (optional)", extras: "Extras",
+    cart: "View order", total: "Total", svc: "Service charge may be added.", pay: "How would you like to pay?", now: "Pay on the spot (cash)", later: "Add to my room bill, pay at check-out", send: "Send to reception", sent: "Request sent. Reception will confirm shortly.",
+    st: { new: "Waiting for reception", accepted: "Accepted", done: "Done", rejected: "Not available" }, amenList: ["Extra towels", "Room cleaning", "Toiletries", "Extra pillow / blanket", "Other (write below)"], close: "Close", empty: "Your order is empty.", lang: "العربية", from: "from", free: "Tell us what you need" },
+  ar: { room: "غرفة", desc: "غرفتك", bf: "الإفطار", co: "موعد المغادرة", wifi: "الواي فاي", pass: "كلمة المرور", phone: "الاستقبال", rules: "تعليمات الفندق", order: "اطلب طعام ومشروبات", amen: "اطلب تنظيف أو مناشف أو مستلزمات", my: "طلباتك",
+    notavail: "خدمة الغرف غير متاحة لهذه الغرفة حاليا. يرجى التواصل مع الاستقبال.", bad: "هذا الرمز غير صالح. يرجى التواصل مع الاستقبال.", back: "رجوع", add: "إضافة", qty: "الكمية", note: "ملاحظة (اختياري)", extras: "إضافات",
+    cart: "عرض الطلب", total: "الإجمالي", svc: "قد تضاف رسوم خدمة.", pay: "كيف تريد الدفع؟", now: "الدفع فورا (نقدا)", later: "إضافة إلى فاتورة الغرفة والدفع عند المغادرة", send: "إرسال إلى الاستقبال", sent: "تم إرسال الطلب. سيؤكده الاستقبال قريبا.",
+    st: { new: "بانتظار الاستقبال", accepted: "تم القبول", done: "تم", rejected: "غير متاح" }, amenList: ["مناشف إضافية", "تنظيف الغرفة", "أدوات الحمام", "وسادة / بطانية إضافية", "أخرى (اكتب أدناه)"], close: "إغلاق", empty: "طلبك فارغ.", lang: "English", from: "من", free: "أخبرنا بما تحتاجه" },
+};
+const t = (k) => T[LANG][k];
+const nm = (x) => (LANG === "ar" && x.name_ar) || x.name;
+let R = null, M = null, cart = [], view = "home", cat = null, mine = [], pay = "now";
+
+async function init() {
+  document.documentElement.lang = LANG; document.documentElement.dir = LANG === "ar" ? "rtl" : "ltr";
+  const r = await sb.rpc("guest_room", { tok }); R = r.data;
+  if (!R || !R.ok) return ($("#app").innerHTML = `<div class="card bad">${t("bad")}</div>`);
+  if (R.active && !M) M = (await sb.rpc("guest_menu")).data;
+  if (R.active) mine = (await sb.rpc("guest_my_requests", { tok })).data || [];
+  draw();
+}
+const head = () => `<div class="top"><h1>${esc(R.hotel)} - ${t("room")} ${esc(R.room)}</h1><button onclick="setLang()">${t("lang")}</button></div>`;
+window.setLang = () => { LANG = LANG === "ar" ? "en" : "ar"; localStorage.setItem("g_lang", LANG); init(); };
+function info() {
+  const i = R.info || {}, rows = [[t("bf"), i.breakfast], [t("co"), i.checkout], [t("phone"), i.phone]].filter((x) => x[1]);
+  return `<div class="card"><h3>${t("desc")}</h3>${R.description ? `<div>${esc(R.description)}</div>` : ""}${R.max_pax ? `<div class="muted">${R.max_pax} ${LANG === "ar" ? "ضيوف كحد أقصى" : "guests max"}</div>` : ""}</div>
+    ${rows.length || i.wifi_name ? `<div class="card">${rows.map(([a, b]) => `<div><b>${a}:</b> ${esc(b)}</div>`).join("")}${i.wifi_name ? `<div><b>${t("wifi")}:</b> ${esc(i.wifi_name)}${i.wifi_pass ? ` &nbsp; <b>${t("pass")}:</b> <span dir="ltr">${esc(i.wifi_pass)}</span>` : ""}</div>` : ""}</div>` : ""}
+    ${i.rules ? `<div class="card"><h3>${t("rules")}</h3><div style="white-space:pre-wrap">${esc(i.rules)}</div></div>` : ""}`;
+}
+function draw() {
+  let h = `<div class="wrap">${head()}`;
+  if (view === "home") {
+    h += info();
+    if (!R.active) h += `<div class="card bad">${t("notavail")}</div>`;
+    else {
+      h += `<button class="hot big" onclick="go('menu')">${t("order")}</button><button class="big" onclick="go('amen')">${t("amen")}</button>`;
+      if (mine.length) h += `<div class="card"><h3>${t("my")}</h3>${mine.map((m) => `<div class="item"><div class="n">#${m.id} ${m.kind === "food" ? (m.items || []).map((x) => esc(x.name || "")).join(", ") : (m.items || []).map((x) => esc(x.label)).join(", ")}${m.reason ? `<div class="muted">${esc(m.reason)}</div>` : ""}</div><span class="chip ${m.status}">${t("st")[m.status]}</span></div>`).join("")}</div>`;
+    }
+  } else if (view === "menu") {
+    cat = cat || (M.cats[0] || {}).id;
+    h += `<button onclick="go('home')">&larr; ${t("back")}</button><div class="tabs">${M.cats.map((c) => `<button class="${c.id === cat ? "on" : ""}" onclick="cat=${c.id};draw()">${esc(nm(c))}</button>`).join("")}</div>
+      <div class="card">${M.items.filter((i) => i.cat === cat).map((i) => `<div class="item" onclick="pick(${i.id})"><div class="n">${esc(nm(i))}<div class="muted">${i.variants.length > 1 ? t("from") + " " : ""}${fx(Math.min(...i.variants.map((v) => v.price)))} EGP</div></div><button>${t("add")}</button></div>`).join("")}</div>`;
+    const n = cart.reduce((a, c) => a + c.qty, 0);
+    if (n) h += `<div class="bar"><button class="hot big" style="margin:0" onclick="go('cart')">${t("cart")} (${n}) - ${fx(cartTotal())} EGP</button></div>`;
+  } else if (view === "cart") {
+    h += `<button onclick="go('menu')">&larr; ${t("back")}</button><div class="card">${cart.map((c, i) => `<div class="item"><div class="n">${c.qty} x ${esc(c.name)}${c.vname ? " (" + esc(c.vname) + ")" : ""}${c.extraNames.length ? `<div class="muted">+ ${esc(c.extraNames.join(", "))}</div>` : ""}${c.note ? `<div class="muted">${esc(c.note)}</div>` : ""}</div><div>${fx(c.qty * c.unit)}</div><button onclick="cart.splice(${i},1);draw()">x</button></div>`).join("") || `<span class="muted">${t("empty")}</span>`}
+      <div class="item"><div class="n"><b>${t("total")}</b><div class="muted">${(R.service_room && R.service_pct) ? t("svc") : ""}</div></div><b>${fx(cartTotal())} EGP</b></div></div>
+      <div class="card"><h3>${t("pay")}</h3><label class="row"><input type="radio" name="pm" value="now" ${pay === "now" ? "checked" : ""} onchange="pay='now'"> ${t("now")}</label><label class="row"><input type="radio" name="pm" value="checkout" ${pay === "checkout" ? "checked" : ""} onchange="pay='checkout'"> ${t("later")}</label>
+      <label class="muted">${t("note")}<textarea id="gnote" rows="2"></textarea></label></div><div id="gerr" class="bad"></div>
+      <button class="hot big" id="gsend" ${cart.length ? "" : "disabled"} onclick="sendFood()">${t("send")}</button>`;
+  } else if (view === "amen") {
+    h += `<button onclick="go('home')">&larr; ${t("back")}</button><div class="card"><h3>${t("free")}</h3>${t("amenList").map((a, i) => `<label class="row"><input type="checkbox" class="am" value="${esc(T.en.amenList[i])}"> ${esc(a)}</label>`).join("")}
+      <label class="muted">${t("note")}<textarea id="gnote" rows="2"></textarea></label></div><div id="gerr" class="bad"></div><button class="hot big" onclick="sendAmen()">${t("send")}</button>`;
+  } else if (view === "done") h += `<div class="card" style="text-align:center;font-size:18px">${t("sent")}</div><button class="hot big" onclick="go('home')">${t("back")}</button>`;
+  $("#app").innerHTML = h + "</div>";
+}
+window.go = async (v) => { view = v; if (v === "home") { mine = (await sb.rpc("guest_my_requests", { tok })).data || []; } draw(); window.scrollTo(0, 0); };
+window.draw = draw;
+const cartTotal = () => cart.reduce((a, c) => a + c.qty * c.unit, 0);
+window.pick = (id) => {
+  const it = M.items.find((x) => x.id === id), ex = M.extras.filter((e) => !e.cat || e.cat === it.cat);
+  const d = document.createElement("div"); d.className = "sheet";
+  d.innerHTML = `<div><h3 style="margin-top:0">${esc(nm(it))}</h3>${it.variants.length > 1 ? it.variants.map((v, i) => `<label class="row"><input type="radio" name="v" value="${v.id}" ${i === 0 ? "checked" : ""}> ${esc(v.name)} - ${fx(v.price)} EGP</label>`).join("") : `<input type="radio" name="v" value="${it.variants[0].id}" checked hidden><div class="muted">${fx(it.variants[0].price)} EGP</div>`}
+    ${ex.length ? `<h3>${t("extras")}</h3>${ex.map((e) => `<label class="row"><input type="checkbox" class="ex" value="${e.id}"> ${esc(nm(e))}${e.price ? " +" + fx(e.price) : ""}</label>`).join("")}` : ""}
+    <label class="muted">${t("note")}<input type="text" id="pn" maxlength="100"></label><label class="muted">${t("qty")}<input type="number" id="pq" min="1" max="20" value="1"></label>
+    <button class="hot big" id="pok">${t("add")}</button><button class="big" id="pno">${t("close")}</button></div>`;
+  document.body.appendChild(d);
+  d.querySelector("#pno").onclick = () => d.remove();
+  d.querySelector("#pok").onclick = () => {
+    const v = it.variants.find((x) => x.id === +d.querySelector('input[name="v"]:checked').value), exs = [...d.querySelectorAll(".ex:checked")].map((x) => ex.find((e) => e.id === +x.value));
+    const qty = Math.min(20, Math.max(1, Math.floor(+d.querySelector("#pq").value || 1)));
+    cart.push({ variant_id: v.id, name: nm(it), vname: it.variants.length > 1 ? v.name : "", qty, extras: exs.map((e) => e.id), extraNames: exs.map(nm), note: d.querySelector("#pn").value.trim(), unit: v.price + exs.reduce((a, e) => a + Number(e.price), 0) });
+    d.remove(); draw();
+  };
+};
+async function submit(kind, items, note, pm) {
+  const { error } = await sb.rpc("guest_submit", { tok, p_kind: kind, p_items: items, p_note: note, p_pay: pm, p_lang: LANG });
+  if (error) { $("#gerr").textContent = error.message; return false; }
+  cart = []; view = "done"; draw(); return true;
+}
+window.sendFood = () => submit("food", cart.map((c) => ({ variant_id: c.variant_id, qty: c.qty, extras: c.extras, note: c.note, name: c.name + (c.vname ? " (" + c.vname + ")" : ""), unit: c.unit })), $("#gnote").value, pay);
+window.sendAmen = () => { const l = [...document.querySelectorAll(".am:checked")].map((x) => ({ label: x.value })); const n = $("#gnote").value.trim(); if (!l.length && n) l.push({ label: "Other" }); if (!l.length) return ($("#gerr").textContent = "-"); return submit("amenity", l, n, null); };
+init(); setInterval(() => { if (view === "home" && R && R.active) go("home"); }, 20000);
+</script>
+</body>
+</html>
