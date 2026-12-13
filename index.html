@@ -211,21 +211,22 @@ async function loadRange(from, to) {
 }
 
 // ---------- Layout ----------
-const ICON = { grid: "🛏️", today: "📅", requests: "🔔", pos: "🍽️", stock: "📦", reports: "📊", expenses: "💸", rsetup: "🛠️", admin: "🛡️" };
+const ICON = { grid: "🛏️", today: "📅", requests: "🔔", approvals: "✅", pos: "🍽️", stock: "📦", reports: "📊", expenses: "💸", rsetup: "🛠️", admin: "🛡️" };
+const apLabel = (n) => `<i>${ICON.approvals}</i><span>Approvals</span>${n ? ` <b class="badge pulse">${n}</b>` : ""}`;
 const reqLabel = (n) => `<i>${ICON.requests}</i><span>Requests</span>${n ? ` <b class="badge pulse">${n}</b>` : ""}`;
 async function render() {
   const w = S.me.role === "waiter", T = (k, n) => `<button class="tab ${S.tab === k ? "on" : ""}" onclick="setTab('${k}')"><i>${ICON[k]}</i><span>${n}</span></button>`;
   $("#app").innerHTML = `<header><b>${w ? "🍽️ Restaurant" : "🏨 Hotel Manager"}</b><nav class="tabs">
-    ${w ? "" : T("grid", "Rooming grid") + T("today", "Today") + `<button id="reqtab" class="tab ${S.tab === "requests" ? "on" : ""}" onclick="setTab('requests')">${reqLabel(S.reqN)}</button>`}${S.me.role !== "reception" ? T("pos", "Restaurant") : ""}
+    ${w ? "" : T("grid", "Rooming grid") + T("today", "Today") + `<button id="reqtab" class="tab ${S.tab === "requests" ? "on" : ""}" onclick="setTab('requests')">${reqLabel(S.reqN)}</button>`}${isMgr() ? `<button id="aptab" class="tab ${S.tab === "approvals" ? "on" : ""}" onclick="setTab('approvals')">${apLabel(S.apN)}</button>` : ""}${S.me.role !== "reception" ? T("pos", "Restaurant") : ""}
     ${isMgr() ? T("stock", "Stock") + T("reports", "Reports") + T("expenses", "Expenses") + T("rsetup", "Restaurant setup") : ""}
     ${S.me.role === "admin" ? T("admin", "Admin") : ""}</nav>
     <span class="sp"></span><span class="muted">${esc(S.me.full_name)} (${S.me.role})</span>
     <button onclick="myPw()">My password</button><button onclick="logout()">Sign out</button></header><main id="main"></main>`;
-  const okTabs = { waiter: ["pos"], reception: ["grid", "today", "requests"], manager: ["grid", "today", "requests", "pos", "stock", "reports", "expenses", "rsetup"], admin: ["grid", "today", "requests", "pos", "stock", "reports", "expenses", "rsetup", "admin"] }[S.me.role] || ["grid"];
+  const okTabs = { waiter: ["pos"], reception: ["grid", "today", "requests"], manager: ["grid", "today", "requests", "approvals", "pos", "stock", "reports", "expenses", "rsetup"], admin: ["grid", "today", "requests", "approvals", "pos", "stock", "reports", "expenses", "rsetup", "admin"] }[S.me.role] || ["grid"];
   if (!okTabs.includes(S.tab)) S.tab = okTabs[0];
-  if (!w) startReqPoll();
+  if (!w) startReqPoll(); else if (!reqTimer) reqTimer = setInterval(pollWaiter, 8000);
   const t = S.tab;
-  t === "grid" ? await renderGrid() : t === "today" ? await renderToday() : t === "reports" ? await renderReports() : t === "expenses" ? await renderExpenses() : t === "requests" ? await renderRequests() : t === "pos" ? await renderPOS() : t === "stock" ? await renderStock() : t === "rsetup" ? await renderRSetup() : await renderAdmin();
+  t === "grid" ? await renderGrid() : t === "today" ? await renderToday() : t === "reports" ? await renderReports() : t === "expenses" ? await renderExpenses() : t === "requests" ? await renderRequests() : t === "approvals" ? await renderApprovals() : t === "pos" ? await renderPOS() : t === "stock" ? await renderStock() : t === "rsetup" ? await renderRSetup() : await renderAdmin();
 }
 window.setTab = (t) => { S.tab = t; render(); };
 // Collapsible sections: on long pages every titled box starts closed and opens when chosen.
@@ -1080,6 +1081,16 @@ window.backToTables = () => { P.order = null; renderPOS(); };
 async function refreshOrder() {
   const [o, l, p] = await Promise.all([sb.from("pos_orders").select("*").eq("id", P.order.id).single(), sb.from("pos_order_items").select("*").eq("order_id", P.order.id).order("id"), sb.from("pos_payments").select("*").eq("order_id", P.order.id).order("id")]);
   P.order = o.data; P.lines = l.data || []; P.pays = p.data || [];
+  P.reqs = ((await sb.from("pos_requests").select("*").eq("order_id", P.order.id).order("id")).data) || [];
+}
+const pendReq = (kind, item) => (P.reqs || []).find((r) => r.status === "pending" && r.kind === kind && (item ? r.item_id === item : true));
+async function askManager(kind, item, amt, title) {
+  const a = await new Promise((res) => { const pp = popup(`<h3 style="margin-top:0">${esc(title)}</h3><p class="muted">A manager will be notified and must approve before anything changes.</p><label class="muted">Reason<input id="rq_r" style="width:100%"></label><div class="act"><button class="hot" id="rq_ok">Send request</button><button id="rq_no">Cancel</button></div>`);
+    let d = false; const fin = (v) => { if (!d) { d = true; pp.close(); res(v); } }; pp.el.addEventListener("close", () => fin(null)); pp.q("#rq_no").onclick = () => fin(null);
+    pp.q("#rq_ok").onclick = () => { const r = pp.q("#rq_r").value.trim(); if (!r) return alert("Please give a reason."); fin({ reason: r }); }; });
+  if (!a) return false;
+  const { error } = await sb.rpc("pos_request_create", { p_kind: kind, oid: P.order.id, item: item || null, amt: amt ?? null, p_reason: a.reason }); if (error) { alert(error.message); return false; }
+  alert("Request sent. A manager has been notified. It applies only after they approve."); renderOrder(); return true;
 }
 async function renderOrder() {
   await refreshOrder();
@@ -1092,15 +1103,15 @@ async function renderOrder() {
   const menu = P.items.filter((i) => i.active && i.category_id === P.cat).map((i) => { const vs = P.vars.filter((v) => v.item_id === i.id && v.active); if (!vs.length) return "";
     return `<button class="mbtn" onclick="pickItem(${i.id})">${esc(i.name)}${i.name_ar ? `<br><span class="muted" dir="rtl">${esc(i.name_ar)}</span>` : ""}<br><span class="muted">${vs.length > 1 ? "from " : ""}${fx(Math.min(...vs.map((v) => num(v.price))))}</span></button>`; }).join("");
   $("#main").innerHTML = `<div class="bar"><button onclick="backToTables()">&larr; Tables</button><b>${esc(tname || "Order")}</b><span class="muted">order #${o.id}</span>${o.pay_mode ? `<span class="chip" style="background:#fde68a">Guest chose: ${o.pay_mode === "now" ? "PAY ON SPOT (cash)" : "CHARGE TO ROOM"}</span>` : ""}<span class="sp"></span>
-    <button onclick="printBill(false)">Print bill</button><button onclick="printBill(false,'a4')" title="A4 printer">A4</button><button class="bad" onclick="cancelOrder()">Cancel order</button></div>
+    <button onclick="printBill(false)">Print bill</button><button onclick="printBill(false,'a4')" title="A4 printer">A4</button><button class="bad" onclick="cancelOrder()">${isPOSMgr() ? "Cancel order" : P.lines.some((i) => i.status === "sent") ? "Ask to cancel order" : "Cancel order"}</button></div>
     <div class="pos2"><div><div class="bar">${cats.map((c) => `<button class="tab ${c.id === P.cat ? "on" : ""}" onclick="P.cat=${c.id};renderOrder()">${esc(c.name)}</button>`).join("") || '<span class="muted">No menu yet. A manager sets it up in Restaurant setup.</span>'}</div><div class="mgrid">${menu}<button class="mbtn" style="border-style:dashed" onclick="customItem()">+ One-time item<br><span class="muted">not saved in menu</span></button></div></div>
     <div class="list ticket"><h3>Order</h3>${live.map((i) => `<div class="tl ${i.status}"><div style="flex:1"><b>${i.qty}&times; ${esc(i.item_name)}</b> <span class="muted">${i.variant_name !== "Regular" ? esc(i.variant_name) : ""}</span>
       ${(i.extras || []).map((e) => `<div class="muted">+ ${esc(e.name)}${num(e.price) ? " " + fx(num(e.price)) : ""}</div>`).join("")}${i.note ? `<div class="muted">"${esc(i.note)}"</div>` : ""}${i.comp ? `<div style="color:var(--bad)">COMP</div>` : ""}
       <span class="chip ${i.status}">${i.status === "new" ? "not sent" : "sent"}</span></div><div style="text-align:right">${fx(lineAmt(i))}<br>
       ${i.status === "new" ? `<button onclick="qtyLine(${i.id},${i.qty - 1})">-</button><button onclick="qtyLine(${i.id},${i.qty + 1})">+</button><button class="bad" onclick="removeLine(${i.id})">x</button>`
-        : `<button onclick="voidLine(${i.id})">Void</button>${i.comp ? "" : `<button onclick="compLine(${i.id})">Comp</button>`}`}</div></div>`).join("") || '<p class="muted" style="padding:10px">Tap items to add them.</p>'}
-      <div class="tot"><div>Subtotal <span>${fx(sub)}</span></div>${num(o.discount) ? `<div>Discount (${esc(o.discount_reason || "")}) <span>-${fx(num(o.discount))}</span></div>` : ""}${tb.map((x) => `<div>${esc(x.name)} ${num(x.pct)}%${x.compound ? " <span class=\"muted\">(on total so far)</span>" : ""} <span>${fx(x.amt)}</span></div>`).join("")}${o.tax_exempt ? `<div style="color:var(--bad)">No taxes or service on this bill <span class="muted">(${esc(o.tax_exempt_reason || "")})</span></div>` : ""}<div class="grand">Total <span>${fx(total)} EGP</span></div></div>
-      <div class="bar" style="padding:10px">${hasNew ? `<button class="hot" onclick="sendItems()">Send to kitchen</button>` : ""}<button onclick="discountOrder()">Discount</button><button onclick="taxExempt()">${o.tax_exempt ? "Apply taxes again" : "No taxes / service"}</button><button class="hot" onclick="payOrder()" ${live.length ? "" : "disabled"}>Pay</button><button onclick="roomCharge()" ${live.length ? "" : "disabled"}>Charge to room</button></div></div></div>`;
+        : (pendReq("void_item", i.id) || pendReq("comp", i.id) ? `<span class="chip" style="background:#fde68a">waiting for manager</span>` : `<button onclick="voidLine(${i.id})">${isPOSMgr() ? "Void" : "Ask to void"}</button>${i.comp ? "" : `<button onclick="compLine(${i.id})">${isPOSMgr() ? "Comp" : "Ask: free"}</button>`}`)}</div></div>`).join("") || '<p class="muted" style="padding:10px">Tap items to add them.</p>'}
+      ${(P.reqs || []).filter((r) => r.status === "pending" && !r.item_id).map((r) => `<div class="muted" style="padding:6px 10px;background:#fef3c7">Waiting for a manager: ${esc(r.summary || r.kind)}</div>`).join("")}<div class="tot"><div>Subtotal <span>${fx(sub)}</span></div>${num(o.discount) ? `<div>Discount (${esc(o.discount_reason || "")}) <span>-${fx(num(o.discount))}</span></div>` : ""}${tb.map((x) => `<div>${esc(x.name)} ${num(x.pct)}%${x.compound ? " <span class=\"muted\">(on total so far)</span>" : ""} <span>${fx(x.amt)}</span></div>`).join("")}${o.tax_exempt ? `<div style="color:var(--bad)">No taxes or service on this bill <span class="muted">(${esc(o.tax_exempt_reason || "")})</span></div>` : ""}<div class="grand">Total <span>${fx(total)} EGP</span></div></div>
+      <div class="bar" style="padding:10px">${hasNew ? `<button class="hot" onclick="sendItems()">Send to kitchen</button>` : ""}<button onclick="discountOrder()">${isPOSMgr() ? "Discount" : "Ask for discount"}</button><button onclick="taxExempt()">${o.tax_exempt ? "Apply taxes again" : isPOSMgr() ? "No taxes / service" : "Ask: no taxes"}</button><button class="hot" onclick="payOrder()" ${live.length ? "" : "disabled"}>Pay</button><button onclick="roomCharge()" ${live.length ? "" : "disabled"}>Charge to room</button></div></div></div>`;
 }
 window.pickItem = (id) => {
   const it = P.items.find((x) => x.id === id), vs = P.vars.filter((v) => v.item_id === id && v.active), ex = P.extras.filter((e) => e.active && (!e.category_id || e.category_id === it.category_id));
@@ -1129,29 +1140,34 @@ window.qtyLine = async (id, q) => { if (q < 1) return removeLine(id); const { er
 window.removeLine = async (id) => { const { error } = await sb.rpc("pos_void_item", { item: id, reason: "removed before sending", pw: "" }); error ? alert(error.message) : renderOrder(); };
 window.sendItems = async () => { const { error } = await sb.from("pos_order_items").update({ status: "sent" }).eq("order_id", P.order.id).eq("status", "new"); if (error) return alert(error.message); printKitchen(P.lines.filter((i) => i.status === "new")); renderOrder(); };
 window.voidLine = async (id) => {
+  if (!isPOSMgr()) return askManager("void_item", id, null, "Void a sent item");
   const a = await approval("Void a sent item"); if (!a) return;
   const { data, error } = await sb.rpc("pos_void_item", { item: id, reason: a.reason, pw: a.pw }); if (error) return alert(error.message);
   if (data === "wrong_password") return alert("Wrong manager password."); renderOrder();
 };
 window.compLine = async (id) => {
+  if (!isPOSMgr()) return askManager("comp", id, null, "Comp (free of charge) this item");
   const a = await approval("Comp (free of charge) this item"); if (!a) return;
   const { data, error } = await sb.rpc("pos_comp_item", { item: id, reason: a.reason, pw: a.pw }); if (error) return alert(error.message);
   if (data === "wrong_password") return alert("Wrong manager password."); renderOrder();
 };
 window.taxExempt = async () => {
   if (P.order.tax_exempt) { const { error } = await sb.rpc("pos_set_tax_exempt", { oid: P.order.id, exempt: false, p_reason: "", pw: "" }); if (error) return alert(error.message); await refreshOrder(); return renderOrder(); }
+  if (!isPOSMgr()) return askManager("no_tax", null, null, "No service charge or taxes on this bill");
   const a = await approval("No service charge or taxes on this bill"); if (!a) return;
   const { data, error } = await sb.rpc("pos_set_tax_exempt", { oid: P.order.id, exempt: true, p_reason: a.reason, pw: a.pw }); if (error) return alert(error.message);
   if (data === "wrong_password") return alert("Wrong manager password."); await refreshOrder(); renderOrder();
 };
 window.discountOrder = async () => {
   const v = prompt("Discount amount in EGP (0 removes it):", String(num(P.order.discount))); if (v === null) return;
+  if (!isPOSMgr()) return askManager("discount", null, num(v), "Discount of " + fx(num(v)) + " EGP");
   const a = await approval("Discount of " + fx(num(v)) + " EGP"); if (!a) return;
   const { data, error } = await sb.rpc("pos_discount", { oid: P.order.id, amt: num(v), reason: a.reason, pw: a.pw }); if (error) return alert(error.message);
   if (data === "wrong_password") return alert("Wrong manager password."); renderOrder();
 };
 window.cancelOrder = async () => {
   if (!confirm("Cancel this whole order?")) return; let pw = "";
+  if (!isPOSMgr() && P.lines.some((i) => i.status === "sent")) return askManager("cancel_order", null, null, "Cancel this order");
   if (P.lines.some((i) => i.status === "sent") && !isPOSMgr()) { const a = await approval("Cancel an order with sent items", false); if (!a) return; pw = a.pw; }
   const { data, error } = await sb.rpc("pos_cancel_order", { oid: P.order.id, pw }); if (error) return alert(error.message);
   if (data === "wrong_password") return alert("Wrong manager password."); P.order = null; renderPOS();
@@ -1468,7 +1484,20 @@ window.printQR = () => {
 let reqTimer = null;
 function startReqPoll() { if (reqTimer) return; pollReq(); reqTimer = setInterval(pollReq, 20000); }
 function beep() { try { const c = new (window.AudioContext || window.webkitAudioContext)(), o = c.createOscillator(); o.connect(c.destination); o.frequency.value = 880; o.start(); setTimeout(() => { o.stop(); c.close(); }, 350); } catch (e) {} }
+async function pollAp() {
+  if (!S.me || !isMgr()) return;
+  const { data } = await sb.from("pos_requests").select("id").eq("status", "pending"); if (!data) return;
+  const n = data.length; if (n > (S.apN || 0)) { beep(); try { if (window.Notification && Notification.permission === "granted") new Notification("Approval needed", { body: n + " waiting in Approvals" }); } catch (e) {} }
+  const changed = n !== S.apN; S.apN = n; const b = $("#aptab"); if (b) b.innerHTML = apLabel(n);
+  if (changed && S.tab === "approvals") renderApprovals();
+}
+async function pollWaiter() {
+  if (!S.me || isMgr() || !P.order) return;
+  const { data } = await sb.from("pos_requests").select("id,status").eq("order_id", P.order.id); if (!data) return;
+  const sig = data.map((r) => r.id + r.status).join(","); if (S.wSig !== undefined && sig !== S.wSig && S.tab === "pos") { const d = data.filter((r) => r.status !== "pending").length; if (d > (S.wDone || 0)) { beep(); } S.wDone = d; renderOrder(); } S.wSig = sig;
+}
 async function pollReq() {
+  pollAp();
   if (!S.me || S.me.role === "waiter") return;
   const { data } = await sb.from("guest_requests").select("id").eq("status", "new"); if (!data) return;
   const n = data.length; if (n > (S.reqN || 0)) { beep(); try { if (window.Notification && Notification.permission === "granted") new Notification("New guest request", { body: n + " waiting in Requests" }); } catch (e) {} }
@@ -1476,6 +1505,15 @@ async function pollReq() {
   const changed = n !== S.reqN; S.reqN = n;
   const b = $("#reqtab"); if (b) b.innerHTML = reqLabel(n);
   if (changed && S.tab === "requests") renderRequests();
+}
+window.decide = async (id, ok) => { let note = ""; if (!ok) { note = prompt("Reason for rejecting (optional):", "") || ""; } const { data, error } = await sb.rpc("pos_request_decide", { rid: id, approve: ok, note }); if (error) return alert(error.message); if (data !== "ok") alert(data === "order_closed" ? "That order was already closed, so the request was dropped." : data); pollAp(); renderApprovals(); };
+async function renderApprovals() {
+  const { data, error } = await sb.from("pos_requests").select("*").order("id", { ascending: false }).limit(60); if (error) return ($("#main").innerHTML = `<p class="bad">${esc(error.message)}</p>`);
+  const pend = data.filter((r) => r.status === "pending").reverse(), done = data.filter((r) => r.status !== "pending").slice(0, 25); S.apN = pend.length; const b = $("#aptab"); if (b) b.innerHTML = apLabel(S.apN);
+  const who = (id) => (S.staff.find((x) => x.id === id) || {}).full_name || "?";
+  const card = (r) => `<div class="list"><div class="bar" style="padding:10px"><div style="flex:1"><b>${esc(r.summary || r.kind)}</b><div class="muted">${esc(who(r.requested_by))} &middot; ${new Date(r.requested_at).toLocaleTimeString()}</div><div>Reason: ${esc(r.reason)}</div></div>
+    ${r.status === "pending" ? `<button class="hot" onclick="decide(${r.id},true)">Approve</button><button class="bad" onclick="decide(${r.id},false)">Reject</button>` : `<span class="chip">${r.status}${r.decided_by ? " by " + esc(who(r.decided_by)) : ""}${r.decision_note ? " - " + esc(r.decision_note) : ""}</span>`}</div></div>`;
+  $("#main").innerHTML = `<div class="bar"><b>Approvals</b><span class="muted">waiters' requests to void, cancel, discount, comp or remove taxes. Checked every 20 seconds.</span><span class="sp"></span><button onclick="alertsOn()">Turn on browser alerts</button></div>${pend.map(card).join("") || '<p class="muted">Nothing waiting.</p>'}${done.length ? `<h4>Recent</h4>${done.map(card).join("")}` : ""}`;
 }
 async function renderRequests() {
   const { data, error } = await sb.from("guest_requests").select("*").order("id", { ascending: false }).limit(60); if (error) return ($("#main").innerHTML = '<p class="muted">' + esc(error.message) + "</p>");
