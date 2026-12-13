@@ -760,8 +760,8 @@ function fundsPosition(D) {
 async function renderReports() {
   if (!isMgr()) return;
   $("#main").innerHTML = '<p class="muted">Loading...</p>';
-  const [stays, resv, charges, pays, exps, cats, posO, posI, posP, stk, shifts] = await Promise.all([all("stays"), all("reservations"), all("charges"), all("payments"), all("expenses", true), all("expense_categories", true), all("pos_orders", true), all("pos_order_items", true), all("pos_payments", true), all("stock_moves", true), all("pos_shifts", true)]);
-  const D = { stays, resv, charges, pays, exps, cats, posO, posI, posP, stk, shifts };
+  const [stays, resv, charges, pays, exps, cats, posO, posI, posP, stk, shifts, cashMoves] = await Promise.all([all("stays"), all("reservations"), all("charges"), all("payments"), all("expenses", true), all("expense_categories", true), all("pos_orders", true), all("pos_order_items", true), all("pos_payments", true), all("stock_moves", true), all("pos_shifts", true), all("pos_cash_moves", true)]);
+  const D = { stays, resv, charges, pays, exps, cats, posO, posI, posP, stk, shifts, cashMoves };
   if (!P.items.length) await loadPOS();
   const v = S.rep.view; const tabs = [["overview", "Profit and loss"], ["day", "Daily close"], ["month", "Monthly close"], ["kpi", "Performance and sources"], ["restaurant", "Restaurant"], ["funds", "Guest funds and refunds"], ["audit", "Audit log"]];
   const nav = `<div class="bar">${tabs.map(([k, n]) => `<button class="tab ${v === k ? "on" : ""}" onclick="repView('${k}')">${n}</button>`).join("")}</div>`;
@@ -990,13 +990,45 @@ async function renderPOS() {
   if (!P.area && areas.length === 1) P.area = areas[0];
   const shown = P.area ? act.filter((t) => areaOf(t) === P.area) : [];
   $("#main").innerHTML = `<div class="bar"><b>Restaurant</b><span class="sp"></span>
-    ${P.shift ? `<span class="muted">Shift open since ${new Date(P.shift.opened_at).toLocaleTimeString()} - float ${fx(num(P.shift.opening_float))}</span><button onclick="closeShift()">Close shift</button>` : `<span style="color:var(--bad)">No shift open: you can take orders, but open a shift before taking payment.</span><button class="hot" onclick="openShift()">Open shift</button>`}
+    ${P.shift ? `<span class="muted">Shift open since ${new Date(P.shift.opened_at).toLocaleTimeString()} - float ${fx(num(P.shift.opening_float))}</span><button onclick="cashDrawer()">💵 Cash drawer</button><button onclick="closeShift()">Close shift</button>` : `<span style="color:var(--bad)">No shift open: you can take orders, but open a shift before taking payment.</span><button class="hot" onclick="openShift()">Open shift</button>`}
     <button class="hot" onclick="newRoomService()">+ Room service</button></div>
     ${!P.area ? `<h3 style="margin:6px 0">Choose a location</h3><div class="tgrid">${areas.map((a) => { const ts = act.filter((t) => areaOf(t) === a), busy = ts.filter((t) => bytable[t.id]).length; return `<button class="tbtn ${busy ? "busy" : ""}" onclick="P.area=${JSON.stringify(a).replace(/"/g, "&quot;")};renderPOS()"><b>${esc(a)}</b><br><span class="muted">${ts.length} tables, ${busy} busy</span></button>`; }).join("") || '<p class="muted">No tables yet. A manager adds them in Restaurant setup.</p>'}</div>`
     : `<div class="bar" style="margin-top:0">${areas.length > 1 ? `<button onclick="P.area=null;renderPOS()">&larr; Locations</button>` : ""}<b>${esc(P.area)}</b></div>
     <div class="tgrid">${shown.map((t) => { const o = bytable[t.id]; return `<button class="tbtn ${o ? "busy" : ""}" onclick="openTable(${t.id})"><b>${esc(t.name)}</b><br><span class="muted">${o ? fx(tot(o)) + " EGP" : "free"}</span></button>`; }).join("")}</div>`}
     ${rsOrders.length ? `<div class="list"><h3>Open room service orders</h3>${rsOrders.map((o) => `<div class="r" onclick="openOrder(${o.id})"><b>${esc(o.note || "Room service")}</b>${o.pay_mode ? `<span class="chip" style="background:#fde68a">${o.pay_mode === "now" ? "PAY ON SPOT" : "TO ROOM"}</span>` : ""}<span class="sp"></span>${fx(tot(o))} EGP</div>`).join("")}</div>` : ""}`;
 }
+// ================= Cash drawer =================
+const CM = { no_sale: ["Open drawer (no sale)", "NO SALE", "بدون بيع"], topup: ["Cash in (add change)", "CASH IN", "إيداع نقدية"], drop: ["Drop to safe", "CASH DROP TO SAFE", "تحويل للخزنة"], payout: ["Payout (petty cash)", "CASH PAYOUT", "صرف نقدية"] };
+async function printDrawerSlip(kind, amount, cur, reason) {
+  const pi = await piGet(), who = await staffName(S.me.id);
+  printDoc(`<div class="c b" style="font-size:1.2em">${esc(pi.name || P.cfg.header || "")}</div><hr><div class="c b" style="font-size:1.4em">${CM[kind][1]}</div><div class="c ar b" style="font-size:1.2em">${CM[kind][2]}</div>${kind !== "no_sale" ? `<div class="c b" style="font-size:1.5em;margin:6px 0">${fx(num(amount))} ${esc(cur)}</div>` : ""}
+    ${reason ? `<div class="c">${esc(reason)}</div>` : ""}<hr><div class="sm">${dt()} · ${esc(who)}</div>${kind === "drop" || kind === "payout" ? `<br><br><div class="sm">Signature / التوقيع: ____________</div>` : ""}`, "80");
+}
+window.cashDrawer = async () => {
+  if (!P.shift) return alert("Open a shift first.");
+  const [mv, py, ec] = await Promise.all([sb.from("pos_cash_moves").select("*").eq("shift_id", P.shift.id).order("id"), sb.from("pos_payments").select("method,currency,amount").eq("shift_id", P.shift.id), sb.from("expense_categories").select("id,name,kind").order("name")]);
+  const moves = mv.data || [], cashSales = (py.data || []).filter((p) => p.method === "cash" && p.currency === "EGP").reduce((a, p) => a + num(p.amount), 0);
+  const net = moves.filter((m) => m.currency === "EGP").reduce((a, m) => a + (m.kind === "topup" ? num(m.amount) : m.kind === "no_sale" ? 0 : -num(m.amount)), 0), exp = num(P.shift.opening_float) + cashSales + net;
+  const cats = (ec.data || []).filter((c) => c.kind === "operating");
+  const p = popup(`<h3 style="margin-top:0">💵 Cash drawer</h3>
+    <div class="muted">Expected EGP cash in the drawer now: <b style="color:var(--ink)">${fx(exp)}</b><br>float ${fx(num(P.shift.opening_float))} + cash sales ${fx(cashSales)} ${net >= 0 ? "+" : "-"} movements ${fx(Math.abs(net))}</div>
+    <div class="bar" style="margin-top:10px">${Object.entries(CM).map(([k, v], i) => `<label style="display:flex;gap:6px;align-items:center;padding:6px 10px;border:1px solid var(--line);border-radius:10px"><input type="radio" name="cd_k" value="${k}" ${i === 0 ? "checked" : ""}> ${v[0]}</label>`).join("")}</div>
+    <div class="form"><label id="cd_aw">Amount<input id="cd_a" type="number" min="0" step="0.01"></label><label id="cd_cw">Currency<select id="cd_c"><option>EGP</option><option>USD</option><option>EUR</option></select></label>
+    <label class="full">Reason<input id="cd_r"></label>
+    <label class="full" id="cd_catw">Record the payout as expense (optional)<select id="cd_cat"><option value="">Do not record as expense</option>${cats.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select></label>
+    ${isPOSMgr() ? "" : `<label class="full" id="cd_pww">Manager password (needed for payouts)<input id="cd_pw" type="password" autocomplete="off"></label>`}</div>
+    <div class="act"><button class="hot" id="cd_ok">Confirm and open drawer</button><button onclick="this.closest('dialog').close()">Cancel</button></div>
+    ${moves.length ? `<h4>This shift</h4>${moves.map((m) => `<div class="muted">${new Date(m.created_at).toLocaleTimeString()} · ${CM[m.kind][0]}${m.kind !== "no_sale" ? " " + fx(num(m.amount)) + " " + m.currency : ""}${m.reason ? " · " + esc(m.reason) : ""}</div>`).join("")}` : ""}`);
+  const sync = () => { const k = p.el.querySelector("input[name=cd_k]:checked").value; p.q("#cd_aw").style.display = p.q("#cd_cw").style.display = k === "no_sale" ? "none" : ""; p.q("#cd_catw").style.display = k === "payout" && cats.length ? "" : "none"; const w = p.q("#cd_pww"); if (w) w.style.display = k === "payout" ? "" : "none"; };
+  p.el.querySelectorAll("input[name=cd_k]").forEach((r) => (r.onchange = sync)); sync();
+  p.q("#cd_ok").onclick = async () => {
+    const k = p.el.querySelector("input[name=cd_k]:checked").value, a = num(p.q("#cd_a").value), cur = p.q("#cd_c").value, reason = p.q("#cd_r").value.trim(), pw = p.q("#cd_pw") ? p.q("#cd_pw").value : "", cat = p.q("#cd_cat").value;
+    if (k !== "no_sale" && !(a > 0)) return alert("Enter the amount."); if ((k === "no_sale" || k === "payout") && !reason) return alert("Please give a reason.");
+    const { data, error } = await sb.rpc("pos_cash_move", { p_kind: k, p_amount: k === "no_sale" ? 0 : a, p_cur: cur, p_reason: reason, p_pw: pw, p_cat: k === "payout" && cat ? +cat : null });
+    if (error) return alert(error.message); if (data === "wrong_password") return alert("Wrong manager password.");
+    p.close(); printDrawerSlip(k, a, cur, reason);
+  };
+};
 window.openShift = async () => {
   const v = prompt("Cash float in the till right now (EGP)?", "0"); if (v === null) return;
   const { error } = await sb.from("pos_shifts").insert({ opening_float: num(v) }); error ? alert(error.message) : renderPOS();
@@ -1008,7 +1040,7 @@ window.closeShift = async () => {
   const pays = (await sb.from("pos_payments").select("*").eq("shift_id", P.shift.id)).data || []; const by = {};
   pays.forEach((p) => { const k = p.method + " " + p.currency; by[k] = (by[k] || 0) + num(p.amount); });
   const diff = num(v) - num(ex);
-  popup(`<h3 style="margin-top:0">Shift closed</h3><table style="width:100%"><tr><td>Expected cash (float + EGP cash sales)</td><td align="right">${fx(num(ex))}</td></tr><tr><td>Counted</td><td align="right">${fx(num(v))}</td></tr>
+  popup(`<h3 style="margin-top:0">Shift closed</h3><table style="width:100%"><tr><td>Expected cash (float + EGP cash sales + cash in - drops - payouts)</td><td align="right">${fx(num(ex))}</td></tr><tr><td>Counted</td><td align="right">${fx(num(v))}</td></tr>
     <tr><td><b>${diff === 0 ? "Exact" : diff > 0 ? "Over" : "Short"}</b></td><td align="right"><b>${fx(diff)}</b></td></tr></table>
     <h4>Taken this shift</h4>${Object.entries(by).map(([k, a]) => `<div>${esc(k)}: ${fx(a)}</div>`).join("") || '<span class="muted">No payments</span>'}
     <div class="act"><button class="hot" onclick="this.closest('dialog').close()">OK</button></div>`);
@@ -1380,7 +1412,8 @@ function restaurantReport(D, from, to, rangeBar) {
     tbl("payments_by_method", ["Method and currency", "Amount", "EGP"], Object.entries(pm).map(([k, a]) => [k, fx(a.a), fx(a.e)])) +
     tbl("sales_by_waiter", ["Waiter", "Orders", "EGP"], Object.entries(byW).map(([k, a]) => [k, a.n, fx(a.a)])) +
     tbl("comps_and_voids", ["When", "Order", "Item", "Qty", "Type", "Reason", "Approved by"], adj.map((i) => [new Date(i.created_at).toLocaleString(), i.order_id, i.item_name, i.qty, i.comp ? "comp" : "void", (i.void_reason || "").replace(/^COMP: /, ""), staff(i.approved_by)])) +
-    tbl("shift_cash_counts", ["Closed", "Cashier", "Float", "Expected", "Counted", "Over / short"], sh.map((s) => [new Date(s.closed_at).toLocaleString(), staff(s.user_id), fx(num(s.opening_float)), fx(num(s.expected_cash)), fx(num(s.counted_cash)), fx(num(s.counted_cash) - num(s.expected_cash))]));
+    tbl("shift_cash_counts", ["Closed", "Cashier", "Float", "Expected", "Counted", "Over / short"], sh.map((s) => [new Date(s.closed_at).toLocaleString(), staff(s.user_id), fx(num(s.opening_float)), fx(num(s.expected_cash)), fx(num(s.counted_cash)), fx(num(s.counted_cash) - num(s.expected_cash))])) +
+    tbl("cash_drawer_movements", ["When", "Who", "Type", "Amount", "Reason", "Approved by"], (D.cashMoves || []).filter((m) => inR(m.created_at)).map((m) => [new Date(m.created_at).toLocaleString(), staff(m.created_by), CM[m.kind][0], m.kind === "no_sale" ? "-" : fx(num(m.amount)) + " " + m.currency, m.reason || "", m.approved_by ? staff(m.approved_by) : ""]));
 }
 
 // ======================= Guest requests (QR page) =======================
