@@ -1250,7 +1250,8 @@ function beep() { try { const c = new (window.AudioContext || window.webkitAudio
 async function pollReq() {
   if (!S.me || S.me.role === "waiter") return;
   const { data } = await sb.from("guest_requests").select("id").eq("status", "new"); if (!data) return;
-  const n = data.length; if (n > (S.reqN || 0)) beep();
+  const n = data.length; if (n > (S.reqN || 0)) { beep(); try { if (window.Notification && Notification.permission === "granted") new Notification("New guest request", { body: n + " waiting in Requests" }); } catch (e) {} }
+  document.title = n ? "(" + n + ") Hotel Manager" : "Hotel Manager";
   const changed = n !== S.reqN; S.reqN = n;
   const b = $("#reqtab"); if (b) b.textContent = "Requests" + (n ? " (" + n + ")" : "");
   if (changed && S.tab === "requests") renderRequests();
@@ -1267,7 +1268,7 @@ async function renderRequests() {
     ${g.status === "new" ? `<button class="hot" onclick="acceptReq(${g.id})">Accept${g.kind === "food" ? " and send to restaurant" : ""}</button> <button class="bad" onclick="rejectReq(${g.id})">Reject</button>`
       : g.status === "accepted" ? (g.kind === "amenity" ? `<button onclick="doneReq(${g.id})">Mark done</button>` : '<span class="muted">With the restaurant. It completes when the order is paid or charged to the room.</span> <button onclick="doneReq(' + g.id + ')">Mark done</button>') : g.reject_reason ? `<span class="muted">${esc(g.reject_reason)}</span>` : ""}</div>`;
   const open = data.filter((g) => ["new", "accepted"].includes(g.status)), old = data.filter((g) => !["new", "accepted"].includes(g.status));
-  $("#main").innerHTML = `<div class="bar"><b>Guest requests</b><span class="muted">refreshes by itself every 20 seconds</span></div>${open.map(card).join("") || '<p class="muted">No open requests.</p>'}${old.length ? `<h4>Recent</h4>${old.slice(0, 20).map(card).join("")}` : ""}`;
+  $("#main").innerHTML = `<div class="bar"><b>Guest requests</b><span class="muted">refreshes by itself every 20 seconds</span><span class="sp"></span><button onclick="Notification.requestPermission().then((p) => alert(p === 'granted' ? 'Browser alerts are on.' : 'Not allowed.'))">Turn on browser alerts</button></div>${open.map(card).join("") || '<p class="muted">No open requests.</p>'}${old.length ? `<h4>Recent</h4>${old.slice(0, 20).map(card).join("")}` : ""}`;
 }
 window.acceptReq = async (id) => { const { error } = await sb.rpc("accept_guest_request", { rid: id }); error ? alert(error.message) : renderRequests(); };
 window.rejectReq = async (id) => { const why = prompt("Reason shown to the guest (e.g. kitchen closed):", ""); if (why === null) return; const { error } = await sb.rpc("reject_guest_request", { rid: id, why }); error ? alert(error.message) : renderRequests(); };
